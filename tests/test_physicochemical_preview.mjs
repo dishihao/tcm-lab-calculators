@@ -4,14 +4,25 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const { chromium } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_MODULE_PATH ??
   'C:/Users/37475/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
-const browser = await chromium.launch({headless:true, executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'});
+const browser = await chromium.launch({
+  headless:true,
+  executablePath:process.env.CHROME_EXECUTABLE_PATH ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+});
 try {
   const page = await browser.newPage({viewport:{width:1440,height:1000}});
   const errors = []; page.on('pageerror', e => errors.push(String(e)));
   await page.goto(new URL('../index.html', import.meta.url).href);
   await page.evaluate(() => localStorage.clear()); await page.reload();
   await page.locator('[data-tab="physicochemical"]').click();
+  await page.locator('[data-identification-search="physicochemical"]').fill('白茯苓');
+  await page.locator('[data-identification-product="白茯苓"]').click();
+  await page.locator('[data-identification-template="id-physicochemical-r0uyn7"]').click();
+  assert.deepEqual(await page.locator('.standard-answer:not([hidden])').allTextContents(), ['淡红', '淡褐', '深红色']);
+  assert((await page.locator('.standard-preview-status').innerText()).includes('已核实 3 处'));
+  assert.equal(await page.locator('.standard-blank:not(.answered)').count(), 3, '天平型号、编号和实际称量应留空');
+
   await page.locator('[data-identification-search="physicochemical"]').fill('薄荷');
   await page.locator('[data-identification-product="薄荷"]').click();
   await page.locator('[data-identification-template="id-physicochemical-1ixe5uj"]').click();

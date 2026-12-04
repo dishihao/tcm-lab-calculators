@@ -5,6 +5,7 @@ unresolved fields go to output/, while the browser receives text and answers.
 """
 from __future__ import annotations
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
@@ -16,6 +17,8 @@ import zipfile
 
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 ROOT = Path(__file__).resolve().parents[1]
+STANDARD_LINE = re.compile(r'^\s*(?:标准规定|标准要求)[：:]')
+RESULT_LINE = re.compile(r'^\s*(?:结果|结论|检验结论|判定)[：:]')
 
 
 def standard_identity(filename):
@@ -60,7 +63,8 @@ def split_runs(raw_runs):
 
 def normalize(text):
     value = unicodedata.normalize('NFKC', text)
-    return re.sub(r'\s+', '', value).replace('﹕', ':')
+    value = re.sub(r'\s+', '', value).replace('﹕', ':').replace('。;', ';').replace('–', '-')
+    return re.sub(r'(?<=\d)mL(?![A-Za-z])', 'ml', value)
 
 
 def match_answers(runs, standard_paragraphs):
@@ -70,44 +74,48 @@ def match_answers(runs, standard_paragraphs):
     text = ''.join(run['text'] for run in runs)
     if re.search(r'型号|编号|批号|检验人|复核人|配制批|配置批', text):
         return answers
-    paragraphs = [normalize(p) for p in standard_paragraphs if p.strip()]
+    paragraphs = [
+        re.sub(r'\(《中国药典》[^()]*\)$', '', normalize(p).rstrip('。.'))
+        for p in standard_paragraphs if p.strip() and not re.search(r'[_＿]{2,}', p)
+    ]
     tokens = []
+    blank_number = 0
     for run in runs:
         if run.get('blank'):
-            tokens.append(f'\x01{len([s for s in tokens if s.startswith(chr(1))])}\x02')
+            tokens.append(f'\x01{blank_number}\x02')
+            blank_number += 1
         else:
             tokens.append(normalize(run['text']))
     tagged = ''.join(tokens)
     # Remove only a recognizable extra actual-mass entry after a fixed nominal
     # quantity. Do not discard reagent, concentration, layer or wavelength text.
     tagged = re.sub(r'(\d+(?:\.\d+)?(?:g|ml))\(\x01\d+\x02(?:g|ml)?\)', r'\1', tagged)
+    tagged = re.sub(r'(粉末|粗粉|细粉)\(\x01\d+\x02\)(?=\d+(?:\.\d+)?g)', r'\1', tagged)
     # Actual weighed masses are batch data even if a standard supplies a nominal mass.
     excluded = set()
     for j, index in enumerate(blanks):
         right = normalize(''.join(r['text'] for r in runs[index + 1:index + 3]))
         if re.match(r'^[)）]?g(?:[,，)。；;]|$)', right, re.I):
             excluded.add(j)
-    for sentence in [tagged]:
-        indices = [int(n) for n in re.findall('\x01(\d+)\x02', sentence)]
-        if not indices:
-            continue
-        sentence = re.sub(r'^(?:\(\d+\)|\d+[.、])', '', sentence)
-        # A leading record prompt is editorial, not an experimental condition.
-        # Strip only this explicit allowlist; "未观察到" and other qualifiers stay.
-        sentence = re.sub(r'^(?:测定法|检验结果|实验方法及结果|观察到)[:：]', '', sentence)
-        parts = re.split(r'(\x01\d+\x02)', sentence)
-        static_length = sum(len(p) for p in parts if not p.startswith('\x01'))
-        if static_length < 8:
-            continue
-        pattern = r'(?<!\w)' + ''.join('([^。；;]{1,80}?)' if p.startswith('\x01') else re.escape(p) for p in parts)
-        if not re.search(r'[。；;]$', sentence):
-            pattern += r'(?=[。；;]|$)'
-        choices = {m.groups() for p in paragraphs for m in re.finditer(pattern, p)}
-        if len(choices) == 1:
-            for index, value in zip(indices, next(iter(choices))):
-                if index not in excluded:
-                    answers[index] = value
-            continue
+    sentence = tagged.rstrip('。.')
+    indices = [int(n) for n in re.findall(r'\x01(\d+)\x02', sentence)]
+    if not indices:
+        return answers
+    sentence = re.sub(r'^(?:\(\d+\)|\d+(?:\.\d+)+(?=供试品制备|取本品|本品)|\d+[.、])', '', sentence)
+    # Only explicit record prompts may be removed from the method text.
+    sentence = re.sub(r'^(?:测定法|检验结果|实验方法及结果|观察到|供试品制备)[:;]', '', sentence)
+    parts = re.split(r'(\x01\d+\x02)', sentence)
+    if sum(len(p) for p in parts if not p.startswith('\x01')) < 8:
+        return answers
+    prefix = r'(?<!\w)(?:取)?' if sentence.startswith('本品粉末') else r'(?<!\w)'
+    pattern = prefix + ''.join('([^。；;]{1,80}?)' if p.startswith('\x01') else re.escape(p) for p in parts)
+    if not sentence.endswith(';'):
+        pattern += r'(?=[。；;]|$)'
+    choices = {match.groups() for p in paragraphs for match in re.finditer(pattern, p)}
+    if len(choices) == 1:
+        for index, value in zip(indices, next(iter(choices))):
+            if index not in excluded:
+                answers[index] = value
     return answers
 
 
@@ -186,9 +194,121 @@ def resolve_block(block, paragraphs):
     return next(iter(unique.values())) if len(unique) == 1 else None
 
 
-def build(inventory, standard_roots):
-    source = (ROOT / 'assets/physicochemical-templates.js').read_text(encoding='utf-8')
-    templates = json.loads(re.search(r'const PHYSICOCHEMICAL_TEMPLATES = (.*);', source).group(1))
+def read_asset(name, constant):
+    source = (ROOT / 'assets' / name).read_text(encoding='utf-8')
+    return json.loads(re.search(rf'const {constant} = (.*);', source).group(1))
+
+
+def index_method_notes(roots):
+    notes = defaultdict(list)
+    for folder in roots:
+        for path in sorted(folder.glob('CP*_理化检验方法.docx')):
+            match = re.fullmatch(r'CP(\d{5})_(.+)_理化检验方法\.docx', path.name)
+            if not match:
+                continue
+            code, product = match.groups()
+            paragraphs = [line.strip() for line in read_word_text(path).splitlines()]
+            start = next((i for i, line in enumerate(paragraphs) if line in ('理化鉴别', '理化检查')), None)
+            if start is None:
+                continue
+            methods = [line for line in paragraphs[start + 1:]
+                       if line and not line.startswith(('核对文件', '核对提示'))]
+            references = [line.removeprefix('核对文件').strip() for line in paragraphs if line.startswith('核对文件')]
+            identities = set()
+            for ref in re.split(r'[；;]', '；'.join(references)):
+                # “含量” describes a section in the record, not an edition.
+                name = re.sub(r'[（(]含量[）)]', '', ref.strip())
+                identity = standard_identity(name)
+                if identity and identity[:3] == (code, product, '成品') and re.search(r'检验(?:原始)?记', name):
+                    identities.add(identity)
+            for identity in identities:
+                notes[identity].append((path.name, methods))
+    return {identity: sources[0] for identity, sources in notes.items() if len(sources) == 1}
+
+
+def standard_method(text, product):
+    text = STANDARD_LINE.sub('', text).strip()
+    # Some standard paragraphs introduce a named list of products before the
+    # procedure. Remove the label only when it explicitly includes this product.
+    prefix = re.match(r'^([\u3400-\u9fff]{1,12}(?:、[\u3400-\u9fff]{1,12})*)\s*(?=取本品|取供试品)', text)
+    if prefix and product in prefix.group(1).split('、'):
+        return text[prefix.end():]
+    return text
+
+
+def supplement_layouts(templates, layouts, method_roots):
+    notes = index_method_notes(method_roots)
+    for template in templates:
+        layout = layouts[template['id']]
+        if not layout['layoutVerified']:
+            continue
+        note = notes.get(standard_identity(template['sourceFile']))
+        used_sources = {}
+        for block in layout['blocks']:
+            lines = [line['runs'] for line in block['lines']]
+            texts = [''.join(run['text'] for run in runs) for runs in lines]
+            embedded = [text for text, runs in zip(texts, lines)
+                        if STANDARD_LINE.match(text) and not any(run['blank'] for run in runs)]
+            sources = [('本记录的标准规定', embedded)]
+            if note:
+                sources.append(note)
+            sources = [(name, [standard_method(text, template['baseProduct']) for text in methods])
+                       for name, methods in sources if methods]
+            standards = [p for _, methods in sources for p in methods]
+            if not standards:
+                continue
+            for index, runs in enumerate(lines):
+                text = texts[index]
+                if STANDARD_LINE.match(text) or RESULT_LINE.match(text):
+                    continue
+                candidates = [runs]
+                # A Word paragraph may break in the middle of a procedure.
+                # Use both adjacent lines only when the first has no sentence ending.
+                if (index + 1 < len(lines) and not text.rstrip().endswith(('。', '；', ';', '.', '：', ':'))
+                        and not STANDARD_LINE.match(texts[index + 1]) and not RESULT_LINE.match(texts[index + 1])):
+                    candidates.append(runs + lines[index + 1])
+                for candidate in candidates:
+                    blanks = [run for run in candidate if run['blank']]
+                    if not blanks or all(run['answer'] for run in blanks):
+                        continue
+                    values = match_answers(candidate, standards)
+                    if any(run['answer'] and value and normalize(run['answer']) != normalize(value)
+                           for run, value in zip(blanks, values)):
+                        continue
+                    positions = [i for i, (run, value) in enumerate(zip(blanks, values))
+                                 if value and not run['answer']]
+                    if not positions:
+                        continue
+                    for name, methods in sources:
+                        local_values = match_answers(candidate, methods)
+                        if all(local_values[i] == values[i] for i in positions):
+                            used_sources[name] = None
+                            break
+                    for i in positions:
+                        blanks[i]['answer'] = values[i]
+                    layout['filled'] += len(positions)
+        if used_sources:
+            sources = dict.fromkeys(filter(None, layout['standardFile'].split('；')))
+            sources.update(used_sources)
+            layout['standardFile'] = '；'.join(sources)
+            if layout['status'] == 'review':
+                layout['status'] = 'partial'
+
+
+def write_layouts(layouts):
+    asset = ROOT / 'assets/physicochemical-answers.js'
+    asset.write_text('/* Generated by tools/build_physicochemical_answers.py from Word underlines and matched standards. */\n'
+                     + 'const PHYSICOCHEMICAL_ANSWER_LAYOUTS = '
+                     + json.dumps({'version': 1, 'templates': layouts}, ensure_ascii=False, separators=(',', ':')) + ';\n',
+                     encoding='utf-8')
+    print(json.dumps({'templates': len(layouts), 'layoutVerified': sum(v['layoutVerified'] for v in layouts.values()),
+                      'standards': sum(bool(v['standardFile']) for v in layouts.values()),
+                      'filled': sum(v['filled'] for v in layouts.values()), 'blankCount': sum(v['blankCount'] for v in layouts.values()),
+                      'recordsWithAnswers': sum(v['filled'] > 0 for v in layouts.values())}, ensure_ascii=False))
+
+
+def build(inventory, standard_roots, method_roots=()):
+    templates = read_asset('physicochemical-templates.js', 'PHYSICOCHEMICAL_TEMPLATES')
     records, standards = {}, {}
     for path in inventory.glob('*.json'):
         meta = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -259,21 +379,33 @@ def build(inventory, standard_roots):
         audit.append({'id': template['id'], 'record': template['sourceFile'], 'standard': str(standard) if standard else '',
                       'standardCandidates': [str(p) for p in candidates], 'readError': read_error,
                       'missingLines': missing, 'filled': filled, 'blankCount': blank_count, 'status': status})
-    asset = ROOT / 'assets/physicochemical-answers.js'
-    asset.write_text('/* Generated by tools/build_physicochemical_answers.py; local Word records and exact matching standards. */\n'
-                     + 'const PHYSICOCHEMICAL_ANSWER_LAYOUTS = ' + json.dumps({'version': 1, 'templates': layouts}, ensure_ascii=False, separators=(',', ':')) + ';\n', encoding='utf-8')
+    supplement_layouts(templates, layouts, method_roots)
+    write_layouts(layouts)
+    for entry in audit:
+        layout = layouts[entry['id']]
+        entry.update(filled=layout['filled'], status=layout['status'], answerSource=layout['standardFile'])
     report = ROOT / 'output/physicochemical-qa/answer-mapping.json'
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(audit, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(json.dumps({'templates': len(layouts), 'layoutVerified': sum(v['layoutVerified'] for v in layouts.values()),
-                      'standards': sum(bool(v['standardFile']) for v in layouts.values()),
-                      'filled': sum(v['filled'] for v in layouts.values()), 'blankCount': sum(v['blankCount'] for v in layouts.values()),
-                      'recordsWithAnswers': sum(v['filled'] > 0 for v in layouts.values())}, ensure_ascii=False))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inventory', type=Path, default=ROOT / 'output/record-table-inventory')
-    parser.add_argument('--standards', type=Path, action='append', required=True)
+    parser.add_argument('--standards', type=Path, action='append', default=[])
+    parser.add_argument('--method-notes', type=Path, action='append', default=[],
+                        help='Folders of method documents that reference the exact inspection record')
+    parser.add_argument('--supplement-existing', action='store_true',
+                        help='Add verified answers to the saved Word underline layouts')
     args = parser.parse_args()
-    build(args.inventory, args.standards)
+    if args.supplement_existing:
+        if args.standards:
+            parser.error('--standards requires a full build with the original Word inventory')
+        templates = read_asset('physicochemical-templates.js', 'PHYSICOCHEMICAL_TEMPLATES')
+        layouts = read_asset('physicochemical-answers.js', 'PHYSICOCHEMICAL_ANSWER_LAYOUTS')['templates']
+        supplement_layouts(templates, layouts, args.method_notes)
+        write_layouts(layouts)
+    elif args.standards:
+        build(args.inventory, args.standards, args.method_notes)
+    else:
+        parser.error('--standards is required for a full build')
