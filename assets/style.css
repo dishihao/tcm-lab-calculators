@@ -387,8 +387,8 @@ select.quality-search{cursor:pointer; min-height:32px}
 .standard-short-answers summary{cursor:pointer}
 .standard-short-answers ul{margin:8px 0 0; padding-left:24px}
 .standard-short-answers b{color:#c00000}
-.identification-batch-notes{margin:14px 0; font-family:"Microsoft YaHei",sans-serif}
-.identification-batch-notes summary{cursor:pointer; color:#5d6d73; font-size:13px}
+.identification-batch-notes,.physicochemical-method-reference{margin:14px 0; font-family:"Microsoft YaHei",sans-serif}
+.identification-batch-notes summary,.physicochemical-method-reference summary{cursor:pointer; color:#5d6d73; font-size:13px}
 .identification-record{
   margin:16px 0; padding:14px 16px;
   border:1px solid #222; background:#fff;

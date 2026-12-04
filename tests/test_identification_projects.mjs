@@ -86,7 +86,7 @@ try {
   const finished = templates.find(t => t.item === 'physicochemical' && t.baseProduct === '自然铜' && t.kind === '成品');
   const raw = templates.find(t => t.item === 'physicochemical' && t.baseProduct === '自然铜' && t.kind === '原料');
   await page.locator(`[data-identification-template="${finished.id}"]`).click();
-  assert((await page.locator('.sheet.active .identification-lines').innerText()).includes('硫氰酸铵试液'),
+  assert((await page.locator('.sheet.active .standard-paper .identification-lines').innerText()).includes('硫氰酸铵试液'),
     '自然铜成品应显示原记录中的反应步骤');
   const field = key => page.locator(`[data-k="physicochemical.${key}"]`);
   await page.locator('.identification-batch-notes summary').click();
@@ -109,7 +109,7 @@ try {
   await field('result').fill('旧批次数据');
   await page.locator(`[data-identification-template="${raw.id}"]`).click();
   assert.equal(await field('result').inputValue(), '', '更换原料/成品应清空旧数据');
-  assert(!(await page.locator('.sheet.active .identification-lines').innerText()).includes('硫氰酸铵试液'),
+  assert(!(await page.locator('.sheet.active .standard-paper .identification-lines').innerText()).includes('硫氰酸铵试液'),
     '原料不应混入成品记录的具体步骤');
   await page.locator(`[data-identification-template="${finished.id}"]`).click();
   assert.equal(await field('result').inputValue(), '', '切回模板不应恢复旧批次');
@@ -117,7 +117,7 @@ try {
   // 全部理化模板均显示各自原文与空白填写区，结论须由检验员选择。
   for (const template of templates.filter(t => t.item === 'physicochemical')) {
     await page.evaluate(id => applyIdentificationTemplate('physicochemical', id), template.id);
-    const actual = await page.locator('.sheet.active .identification-block').evaluateAll(blocks => blocks.map(block => ({
+    const actual = await page.locator('.sheet.active .standard-paper .identification-block').evaluateAll(blocks => blocks.map(block => ({
       title: block.querySelector('h3')?.textContent || '',
       lines: [...block.querySelectorAll('p')].map(p => p.dataset.sourceText || p.textContent),
     })));

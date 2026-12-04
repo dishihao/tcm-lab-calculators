@@ -17,8 +17,11 @@ import zipfile
 
 W = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 ROOT = Path(__file__).resolve().parents[1]
-STANDARD_LINE = re.compile(r'^\s*(?:标准规定|标准要求)[：:]')
+STANDARD_LINE = re.compile(r'^\s*(?:[0-9０-９]+[.．、]\s*)?(?:标准规定|标准要求)[：:]')
+STANDARD_CONTINUATION = re.compile(r'^\s*(?:[(（][0-9０-９lI]+[)）]|[①-⑳])')
 RESULT_LINE = re.compile(r'^\s*(?:结果|结论|检验结论|判定)[：:]')
+METHOD_HEADINGS = {'理化鉴别', '理化检查'}
+REVIEWED_ANSWERS = ROOT / 'tools/physicochemical-reviewed-answers.json'
 
 
 def standard_identity(filename):
@@ -64,6 +67,7 @@ def split_runs(raw_runs):
 def normalize(text):
     value = unicodedata.normalize('NFKC', text)
     value = re.sub(r'\s+', '', value).replace('﹕', ':').replace('。;', ';').replace('–', '-')
+    value = re.sub(r'乳状液(?=[。.]?$)', '乳状', value)
     return re.sub(r'(?<=\d)mL(?![A-Za-z])', 'ml', value)
 
 
@@ -101,6 +105,7 @@ def match_answers(runs, standard_paragraphs):
     indices = [int(n) for n in re.findall(r'\x01(\d+)\x02', sentence)]
     if not indices:
         return answers
+    sentence = re.sub(r'^\d*(?:钠盐|钙盐|铁盐|亚铁盐|硫酸盐|磷酸盐):?(?=\(\d+\))', '', sentence)
     sentence = re.sub(r'^(?:\(\d+\)|\d+(?:\.\d+)+(?=供试品制备|取本品|本品)|\d+[.、])', '', sentence)
     # Only explicit record prompts may be removed from the method text.
     sentence = re.sub(r'^(?:测定法|检验结果|实验方法及结果|观察到|供试品制备)[:;]', '', sentence)
@@ -199,8 +204,8 @@ def read_asset(name, constant):
     return json.loads(re.search(rf'const {constant} = (.*);', source).group(1))
 
 
-def index_method_notes(roots):
-    notes = defaultdict(list)
+def read_method_documents(roots):
+    documents = {}
     for folder in roots:
         for path in sorted(folder.glob('CP*_理化检验方法.docx')):
             match = re.fullmatch(r'CP(\d{5})_(.+)_理化检验方法\.docx', path.name)
@@ -208,11 +213,18 @@ def index_method_notes(roots):
                 continue
             code, product = match.groups()
             paragraphs = [line.strip() for line in read_word_text(path).splitlines()]
-            start = next((i for i, line in enumerate(paragraphs) if line in ('理化鉴别', '理化检查')), None)
-            if start is None:
+            blocks, notices = [], []
+            for line in paragraphs:
+                if line in METHOD_HEADINGS:
+                    blocks.append({'title': line, 'lines': []})
+                elif line.startswith('核对提示'):
+                    notices.append(line.removeprefix('核对提示').strip())
+                elif blocks and line and not line.startswith('核对文件'):
+                    blocks[-1]['lines'].append(line)
+            if not blocks or any(not block['lines'] for block in blocks):
                 continue
-            methods = [line for line in paragraphs[start + 1:]
-                       if line and not line.startswith(('核对文件', '核对提示'))]
+            basis = next((re.split(r'执行依据\s*', line, maxsplit=1)[1]
+                          for line in paragraphs if line.startswith(f'CP{code}') and '执行依据' in line), '')
             references = [line.removeprefix('核对文件').strip() for line in paragraphs if line.startswith('核对文件')]
             identities = set()
             for ref in re.split(r'[；;]', '；'.join(references)):
@@ -221,8 +233,19 @@ def index_method_notes(roots):
                 identity = standard_identity(name)
                 if identity and identity[:3] == (code, product, '成品') and re.search(r'检验(?:原始)?记', name):
                     identities.add(identity)
-            for identity in identities:
-                notes[identity].append((path.name, methods))
+            if code in documents:
+                raise ValueError(f'Duplicate finished material code in method documents: {code}')
+            documents[code] = {'id': f'cp-method-{code}', 'code': code, 'product': product, 'basis': basis,
+                               'sourceFile': path.name, 'blocks': blocks, 'notices': notices, 'identities': identities}
+    return list(documents.values())
+
+
+def index_method_notes(documents):
+    notes = defaultdict(list)
+    for document in documents:
+        methods = [line for block in document['blocks'] for line in block['lines']]
+        for identity in document['identities']:
+            notes[identity].append((document['sourceFile'], methods))
     return {identity: sources[0] for identity, sources in notes.items() if len(sources) == 1}
 
 
@@ -236,8 +259,51 @@ def standard_method(text, product):
     return text
 
 
-def supplement_layouts(templates, layouts, method_roots):
-    notes = index_method_notes(method_roots)
+def embedded_standard_lines(block):
+    standards = []
+    in_standard = False
+    for line in block['lines']:
+        runs = line['runs']
+        text = ''.join(run['text'] for run in runs)
+        if any(run['blank'] for run in runs):
+            in_standard = False
+        elif STANDARD_LINE.match(text) or (in_standard and STANDARD_CONTINUATION.match(text)):
+            standards.append(text)
+            in_standard = True
+        else:
+            in_standard = False
+    return standards
+
+
+def apply_reviewed_answers(template, layout, note, reviews, used_sources):
+    for review in reviews:
+        if template['sourceFile'] != review['record']:
+            continue
+        block = layout['blocks'][review['block']]
+        runs = block['lines'][review['line']]['runs']
+        if ''.join(run['text'] for run in runs) != review['text']:
+            continue
+        source = review['source']
+        if source == '本记录的标准规定':
+            available = embedded_standard_lines(block)
+        else:
+            available = note[1] if note and source == note[0] else []
+        if review['evidence'] not in available:
+            continue
+        fields = [(runs[int(index)], value) for index, value in review['answers'].items()]
+        if any(not run['blank'] or (run['answer'] and run['answer'] != value)
+               or normalize(value) not in normalize(review['evidence']) for run, value in fields):
+            continue
+        for run, value in fields:
+            if not run['answer']:
+                run['answer'] = value
+                layout['filled'] += 1
+                used_sources[source] = None
+
+
+def supplement_layouts(templates, layouts, documents):
+    notes = index_method_notes(documents)
+    reviewed = json.loads(REVIEWED_ANSWERS.read_text(encoding='utf-8')) if REVIEWED_ANSWERS.is_file() else {}
     for template in templates:
         layout = layouts[template['id']]
         if not layout['layoutVerified']:
@@ -247,8 +313,7 @@ def supplement_layouts(templates, layouts, method_roots):
         for block in layout['blocks']:
             lines = [line['runs'] for line in block['lines']]
             texts = [''.join(run['text'] for run in runs) for runs in lines]
-            embedded = [text for text, runs in zip(texts, lines)
-                        if STANDARD_LINE.match(text) and not any(run['blank'] for run in runs)]
+            embedded = embedded_standard_lines(block)
             sources = [('本记录的标准规定', embedded)]
             if note:
                 sources.append(note)
@@ -265,8 +330,14 @@ def supplement_layouts(templates, layouts, method_roots):
                 # A Word paragraph may break in the middle of a procedure.
                 # Use both adjacent lines only when the first has no sentence ending.
                 if (index + 1 < len(lines) and not text.rstrip().endswith(('。', '；', ';', '.', '：', ':'))
-                        and not STANDARD_LINE.match(texts[index + 1]) and not RESULT_LINE.match(texts[index + 1])):
-                    candidates.append(runs + lines[index + 1])
+                        and texts[index + 1] not in embedded and not STANDARD_LINE.match(texts[index + 1])
+                        and not RESULT_LINE.match(texts[index + 1])):
+                    joined = runs + lines[index + 1]
+                    if runs and runs[-1]['blank'] and re.match(r'^\s*[（(]\s*《?中国药典', texts[index + 1]):
+                        # Do not treat the citation printed on the next line as the answer.
+                        candidates = [joined]
+                    else:
+                        candidates.append(joined)
                 for candidate in candidates:
                     blanks = [run for run in candidate if run['blank']]
                     if not blanks or all(run['answer'] for run in blanks):
@@ -287,12 +358,29 @@ def supplement_layouts(templates, layouts, method_roots):
                     for i in positions:
                         blanks[i]['answer'] = values[i]
                     layout['filled'] += len(positions)
+        apply_reviewed_answers(template, layout, note, reviewed.get(template['id'], ()), used_sources)
         if used_sources:
             sources = dict.fromkeys(filter(None, layout['standardFile'].split('；')))
             sources.update(used_sources)
             layout['standardFile'] = '；'.join(sources)
             if layout['status'] == 'review':
                 layout['status'] = 'partial'
+
+
+def write_method_catalog(documents, templates):
+    by_identity = defaultdict(list)
+    for template in templates:
+        by_identity[standard_identity(template['sourceFile'])].append(template['id'])
+    catalog = []
+    for document in sorted(documents, key=lambda item: item['code']):
+        data = {key: value for key, value in document.items() if key != 'identities'}
+        data['recordIds'] = sorted({record for identity in document['identities'] for record in by_identity[identity]})
+        catalog.append(data)
+    asset = ROOT / 'assets/physicochemical-methods.js'
+    asset.write_text('/* Generated from the finished physicochemical method documents. */\n'
+                     + 'const PHYSICOCHEMICAL_METHODS = '
+                     + json.dumps(catalog, ensure_ascii=False, separators=(',', ':')) + ';\n', encoding='utf-8')
+    print(json.dumps({'methods': len(catalog), 'withoutRecord': sum(not method['recordIds'] for method in catalog)}))
 
 
 def write_layouts(layouts):
@@ -307,7 +395,7 @@ def write_layouts(layouts):
                       'recordsWithAnswers': sum(v['filled'] > 0 for v in layouts.values())}, ensure_ascii=False))
 
 
-def build(inventory, standard_roots, method_roots=()):
+def build(inventory, standard_roots, documents=()):
     templates = read_asset('physicochemical-templates.js', 'PHYSICOCHEMICAL_TEMPLATES')
     records, standards = {}, {}
     for path in inventory.glob('*.json'):
@@ -379,8 +467,10 @@ def build(inventory, standard_roots, method_roots=()):
         audit.append({'id': template['id'], 'record': template['sourceFile'], 'standard': str(standard) if standard else '',
                       'standardCandidates': [str(p) for p in candidates], 'readError': read_error,
                       'missingLines': missing, 'filled': filled, 'blankCount': blank_count, 'status': status})
-    supplement_layouts(templates, layouts, method_roots)
+    supplement_layouts(templates, layouts, documents)
     write_layouts(layouts)
+    if documents:
+        write_method_catalog(documents, templates)
     for entry in audit:
         layout = layouts[entry['id']]
         entry.update(filled=layout['filled'], status=layout['status'], answerSource=layout['standardFile'])
@@ -398,14 +488,17 @@ if __name__ == '__main__':
     parser.add_argument('--supplement-existing', action='store_true',
                         help='Add verified answers to the saved Word underline layouts')
     args = parser.parse_args()
+    documents = read_method_documents(args.method_notes)
     if args.supplement_existing:
         if args.standards:
             parser.error('--standards requires a full build with the original Word inventory')
         templates = read_asset('physicochemical-templates.js', 'PHYSICOCHEMICAL_TEMPLATES')
         layouts = read_asset('physicochemical-answers.js', 'PHYSICOCHEMICAL_ANSWER_LAYOUTS')['templates']
-        supplement_layouts(templates, layouts, args.method_notes)
+        supplement_layouts(templates, layouts, documents)
         write_layouts(layouts)
+        if documents:
+            write_method_catalog(documents, templates)
     elif args.standards:
-        build(args.inventory, args.standards, args.method_notes)
+        build(args.inventory, args.standards, documents)
     else:
         parser.error('--standards is required for a full build')

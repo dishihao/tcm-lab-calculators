@@ -96,6 +96,12 @@ class AnswerMappingTests(unittest.TestCase):
         self.assertEqual(match_answers(record, ['取本品或粉末少量，加碘化钾碘试液2滴，显深红色']),
                          [''])
 
+    def test_frankincense_method_accepts_the_same_emulsion_description(self):
+        record = split_runs([('1.2本品燃烧时显油性，冒___，有___；加水研磨成___色或___色乳状液', False)])
+        standard = '本品燃烧时显油性，冒黑烟，有香气；加水研磨成白色或黄白色乳状。'
+        self.assertEqual(match_answers(record, [standard]), ['黑烟', '香气', '白', '黄白'])
+        self.assertEqual(match_answers(record, [standard.replace('加水', '加乙醇')]), ['', '', '', ''])
+
     def test_observation_label_does_not_block_real_tinglizi_standard_answers(self):
         record = '观察到：取本品少量，加水浸泡后，用放大镜观察，南葶苈子____，厚度约____。北葶苈子____，厚度可____'
         standard = ('【鉴别】（1）取本品少量，加水浸泡后，用放大镜观察，南葶苈子透明状黏液层薄，'

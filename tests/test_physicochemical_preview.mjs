@@ -23,6 +23,22 @@ try {
   assert((await page.locator('.standard-preview-status').innerText()).includes('已核实 3 处'));
   assert.equal(await page.locator('.standard-blank:not(.answered)').count(), 3, '天平型号、编号和实际称量应留空');
 
+  await page.locator('[data-change-identification-product="physicochemical"]').click();
+  await page.locator('[data-identification-search="physicochemical"]').fill('乳香');
+  await page.locator('[data-identification-product="乳香"]').click();
+  await page.locator('[data-identification-template="id-physicochemical-145j79z"]').click();
+  assert.deepEqual(await page.locator('.standard-answer:not([hidden])').allTextContents(), ['黑烟', '香气', '白', '黄白']);
+  assert.equal(await page.locator('.standard-blank:not(.answered)').count(), 2);
+  await page.locator('.physicochemical-method-reference summary').click();
+  assert(await page.locator('[data-physicochemical-method="12801"] a[download]').isVisible());
+
+  await page.locator('[data-change-identification-product="physicochemical"]').click();
+  await page.locator('[data-identification-search="physicochemical"]').fill('00901');
+  await page.locator('[data-identification-product="炉甘石"]').click();
+  await page.locator('[data-identification-template="cp-method-00901"]').click();
+  assert(await page.locator('[data-physicochemical-method="00901"]').isVisible());
+  assert.equal(await page.locator('.sheet.active .identification-record').count(), 0, '成品方法不能变成批次检验表');
+  await page.locator('[data-change-identification-product="physicochemical"]').click();
   await page.locator('[data-identification-search="physicochemical"]').fill('薄荷');
   await page.locator('[data-identification-product="薄荷"]').click();
   await page.locator('[data-identification-template="id-physicochemical-1ixe5uj"]').click();

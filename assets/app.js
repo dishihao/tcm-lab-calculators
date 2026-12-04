@@ -455,10 +455,19 @@ const IDENTIFICATION_PROJECT_BY_ID = new Map(IDENTIFICATION_PROJECTS.map(project
 const ALL_IDENTIFICATION_TEMPLATES = typeof IDENTIFICATION_TEMPLATES === 'undefined'
   ? (typeof PHYSICOCHEMICAL_TEMPLATES === 'undefined' ? [] : PHYSICOCHEMICAL_TEMPLATES)
   : IDENTIFICATION_TEMPLATES;
-const IDENTIFICATION_TEMPLATE_BY_ID = new Map(ALL_IDENTIFICATION_TEMPLATES.map(template => [template.id, template]));
+const physicochemicalMethods = typeof PHYSICOCHEMICAL_METHODS === 'undefined' ? [] : PHYSICOCHEMICAL_METHODS;
+const physicochemicalMethodByRecord = new Map(
+  physicochemicalMethods.flatMap(method => method.recordIds.map(id => [id, method]))
+);
+const physicochemicalMethodChoices = physicochemicalMethods.filter(method => !method.recordIds.length).map(method => ({
+  ...method,
+  item:'physicochemical', kind:'成品', label:`${method.product}（成品方法）`, methodOnly:true
+}));
+const identificationChoices = [...ALL_IDENTIFICATION_TEMPLATES, ...physicochemicalMethodChoices];
+const IDENTIFICATION_TEMPLATE_BY_ID = new Map(identificationChoices.map(template => [template.id, template]));
 const IDENTIFICATION_TEMPLATES_BY_ITEM = new Map(
   IDENTIFICATION_PROJECTS.map(project => [
-    project.id, ALL_IDENTIFICATION_TEMPLATES.filter(template => template.item === project.id)
+    project.id, identificationChoices.filter(template => template.item === project.id)
   ])
 );
 
@@ -1099,8 +1108,16 @@ function renderVerdict(c){
 }
 
 function identificationTemplateSummary(template){
+  if (template.methodOnly) return template.basis || template.blocks.map(block => block.title).join('、');
   const lines = (template.blocks || []).flatMap(block => block.lines || []);
   return lines[0] || (template.blocks && template.blocks[0] && template.blocks[0].title) || '鉴别记录模板';
+}
+
+function identificationChoiceCounts(choices){
+  const raw = choices.filter(item => item.kind === '原料').length;
+  const methods = choices.filter(item => item.methodOnly).length;
+  const finished = choices.length - raw - methods;
+  return `原料 ${raw}，成品记录 ${finished}${methods ? `，成品方法 ${methods}` : ''}`;
 }
 
 function renderIdentificationPicker(project){
@@ -1117,15 +1134,11 @@ function renderIdentificationPicker(project){
         ? a.label.localeCompare(b.label, 'zh-CN')
         : (a.kind === '原料' ? -1 : 1)))
     : [];
-  const rawCount = templates.filter(item => item.kind === '原料').length;
-  const finishedCount = templates.length - rawCount;
-  const selectedRaw = productTemplates.filter(item => item.kind === '原料').length;
-  const selectedFinished = productTemplates.length - selectedRaw;
   return `
     <div class="quality-picker no-print" data-identification-picker="${project.id}">
       <div class="quality-picker-title">
         <b>第一步：选择品名</b>
-        <span>${products.length} 个品名，共 ${templates.length} 条模板（原料 ${rawCount}，成品 ${finishedCount}）</span>
+        <span>${products.length} 个品名，共 ${templates.length} 条（${identificationChoiceCounts(templates)}）</span>
       </div>
       ${selectedProduct ? `
         <div class="quality-product-selected">
@@ -1139,9 +1152,9 @@ function renderIdentificationPicker(project){
       <div class="quality-results" data-identification-results="${project.id}" hidden></div>
 
       <div class="quality-step-two${selectedProduct ? '' : ' disabled'}">
-        <div class="quality-step-title"><b>第二步：选择原料/成品模板</b>
+        <div class="quality-step-title"><b>第二步：选择记录或方法</b>
           ${selectedProduct
-            ? `<span>找到 ${productTemplates.length} 条：原料 ${selectedRaw}，成品 ${selectedFinished}</span>`
+            ? `<span>找到 ${productTemplates.length} 条（${identificationChoiceCounts(productTemplates)}）</span>`
             : '<span>请先选择品名</span>'}
         </div>
         ${selectedProduct ? `<div class="quality-template-options">
@@ -1167,6 +1180,16 @@ function renderIdentificationBlocks(template){
       ${block.title ? `<h3>${esc(block.title)}</h3>` : ''}
       <div class="identification-lines">${(block.lines || []).map(line => `<p>${esc(line)}</p>`).join('')}</div>
     </section>`).join('');
+}
+
+function renderPhysicochemicalMethod(method){
+  const href = `理化文档/成品/${encodeURIComponent(method.sourceFile)}`;
+  return `<div class="identification-content" data-physicochemical-method="${esc(method.code)}">
+    <p>物料编码 ${esc(method.code)}${method.basis ? `　执行依据 ${esc(method.basis)}` : ''}</p>
+    ${renderIdentificationBlocks(method)}
+    ${method.notices.map(notice => `<p class="note">${esc(notice)}</p>`).join('')}
+    <p><a href="${esc(href)}" download>下载方法 Word</a></p>
+  </div>`;
 }
 
 function renderIdentificationRecord(project){
@@ -1200,24 +1223,29 @@ function renderIdentificationRecord(project){
 
 function renderIdentificationSheet(project){
   const template = identificationTemplateForProject(project.id);
+  const relatedMethod = template && physicochemicalMethodByRecord.get(template.id);
   return `
     <section class="sheet" data-sheet="${project.id}">
       <div class="sheet-heading">
         <h2 class="sec">${project.section}</h2>
-        <button type="button" class="initialize-button no-print"
-          data-initialize-project="${project.id}" title="清空当前项目的可填数据，保留已选品种模板">初始化</button>
+        ${template?.methodOnly ? '' : `<button type="button" class="initialize-button no-print"
+          data-initialize-project="${project.id}" title="清空当前项目的可填数据，保留已选品种模板">初始化</button>`}
       </div>
       ${renderIdentificationPicker(project)}
-      ${template ? `
+      ${template?.methodOnly ? renderPhysicochemicalMethod(template) : template ? `
         ${project.id === 'physicochemical'
           ? PhysicochemicalStandards.render(template, get('physicochemical.previewScale'))
           : `<div class="identification-content">${renderIdentificationBlocks(template)}</div>`}
+        ${relatedMethod ? `<details class="physicochemical-method-reference no-print">
+          <summary>查看对应成品理化方法</summary>
+          ${renderPhysicochemicalMethod(relatedMethod)}
+        </details>` : ''}
         <details class="identification-batch-notes no-print"${get(`${project.id}.result`) || get(`${project.id}.sampleNo`) ? ' open' : ''}>
           <summary>本批检验记录（选填）</summary>
           ${renderIdentificationRecord(project)}
         </details>
         <div class="note">模板原文来自 ${esc(template.sourceFile)}。原料、成品及不同炮制/地区记录分别保存，不共用鉴别内容。</div>`
-        : '<div class="identification-empty">选择品名和原料/成品模板后，按 A4 记录宽度显示鉴别原文，已确认的质量标准答案以红字填在原下划线上。</div>'}
+        : '<div class="identification-empty">选择检验记录可查看横线上的标准答案。选择成品方法可查看步骤和下载 Word。</div>'}
     </section>`;
 }
 
@@ -2207,15 +2235,11 @@ function renderIdentificationSearchResults(projectId, query){
   const shown = matched.slice(0, 40);
   box.innerHTML = shown.length
     ? `<div class="quality-search-count">找到 ${matched.length} 个品名${matched.length > shown.length ? `，显示前 ${shown.length} 个` : ''}</div>` +
-      shown.map(group => {
-        const raw = group.templates.filter(template => template.kind === '原料').length;
-        const finished = group.templates.length - raw;
-        return `
+      shown.map(group => `
           <button type="button" class="quality-result" data-identification-product="${esc(group.name)}">
             <span>${esc(group.name)}</span>
-            <small>${group.templates.length} 条模板（原料 ${raw}，成品 ${finished}）</small>
-          </button>`;
-      }).join('')
+            <small>${group.templates.length} 条（${identificationChoiceCounts(group.templates)}）</small>
+          </button>`).join('')
     : '<div class="quality-search-hint">没有匹配模板，请换一个关键词。</div>';
   box.hidden = false;
 }
