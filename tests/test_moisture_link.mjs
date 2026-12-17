@@ -18,6 +18,11 @@ try{
   await page.evaluate(()=>applyAssayTemplate('patchouli-patchoulol'));
   const panel=page.locator('.sheet.active .water-link');
   assert.equal(await panel.count(),1,'气相水分关联栏');
+  for(const [variant,name] of [['national','砂仁'],['shanghai','去壳砂仁'],['beijing','砂仁米']]){
+    await page.evaluate(v=>applyAssayTemplate('amomum-bornyl-acetate-finished-'+v),variant);
+    assert.equal(await panel.locator('strong').textContent(),'网页水分 · '+name);
+  }
+  await page.evaluate(()=>applyAssayTemplate('patchouli-patchoulol'));
   await page.evaluate(async()=>{
     const root=await navigator.storage.getDirectory();
     const handle=await root.getFileHandle('水分 .xls',{create:true});

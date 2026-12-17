@@ -100,7 +100,7 @@ window.MoistureLink = (() => {
       try {
         await ready;
         if (token!==revision) return;
-        if (!handle) throw new Review('请先关联共享目录中的水分表');
+        if (!handle) throw new Review('网页模式：请先点击「关联水分表」授权，或双击桌面「化验室计算器（自动水分）」直接读取');
         const result = await read(handle);
         if (token!==revision) return;
         ctx.authorize.hidden = true;
@@ -140,11 +140,14 @@ window.MoistureLink = (() => {
     if (!fields.length) return;
     const prefix = id+'.water.';
     const tpl = id==='assay' ? assayTemplate(get(AP+'template')) : qualityTemplateForCalc(id);
-    const name = tpl?.product || get(id+'.productName');
+    // GC groups several distinct finished products under one picker name.
+    const finishedName = tpl?.tech==='gc' && tpl.kind==='成品'
+      ? tpl.recordLabel?.match(/^成品（([^·（）]+)(?:·[^（）]+)?）$/)?.[1] : '';
+    const name = finishedName || tpl?.product || get(id+'.productName');
     if (!name) return;
     const panel = document.createElement('div');
     panel.className = 'water-link no-print';
-    panel.innerHTML = `<strong>水分 · ${esc(name)}</strong>
+    panel.innerHTML = `<strong>${desktop ? '桌面直连' : '网页水分'} · ${esc(name)}</strong>
       <select aria-label="样品类别"><option value="">选择类别</option><option>原料</option><option>成品</option></select>
       <label>批号<input data-batch autocomplete="off" placeholder="完整批号"></label>
       <label>规格<input data-spec autocomplete="off" placeholder="可选"></label>
