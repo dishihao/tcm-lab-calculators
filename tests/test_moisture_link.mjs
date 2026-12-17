@@ -50,6 +50,7 @@ try{
   await batch.fill('03');await panel.getByText(/多条/).waitFor({timeout:3000});await expectQ('');
   await panel.locator('[data-spec]').fill('选');await expectQ('7.0');
   await page.evaluate(()=>applyQualityTemplate('extract','q-extract-nbym9r'));
+  await panel.getByText(/已关联 水分 \.xls/).waitFor({timeout:2000});
   await batch.fill('231101');await expectQ('13.5');
   for(const [field,value] of Object.entries({W0b:'10',W1:'10.1',Ws:'2',V:'100',Vs:'25'})){
     await page.locator(`[data-k="extract.${field}.1"]`).fill(value);
@@ -61,6 +62,7 @@ try{
   await panel.getByText(/未找到/).waitFor({timeout:3000});
   await page.evaluate(()=>applyAssayTemplate('hplc-effye8-1ch93u6'));
   await batch.fill('04');await expectQ('10.0');assert.ok(await q.count()>1);
+  await page.reload();await page.evaluate(()=>showTab('assay'));await expectQ('10.0');
   await panel.getByText('手动填写',{exact:true}).click();await q.first().fill('6.2');
   await page.waitForTimeout(400);assert.equal(await q.first().inputValue(),'6.2');
   await page.reload();await page.evaluate(()=>showTab('assay'));

@@ -18,7 +18,19 @@ window.MoistureLink = (() => {
       tx.onabort = reject;
     });
   }
-  const ready = remember().then(file => { handle = file; }).catch(() => {});
+  const desktop = location.hostname==='127.0.0.1' && !!document.head.querySelector('meta[name="lab-desktop"]');
+  const defaultName = '水分 .xls';
+  if (desktop){
+    handle = { name:defaultName, async getFile(){
+      const response = await fetch('./water', {mode:'same-origin',cache:'no-store',headers:{'X-Lab-Read':'1'},signal:AbortSignal.timeout(12000)});
+      const modified = Number(response.headers.get('X-Modified-Ms'));
+      if (!response.ok || !(modified>0)) throw new Review('共享表不可用或正在更新，请检查网络后重新核对');
+      return new File([await response.arrayBuffer()], defaultName, {lastModified:modified});
+    }};
+  }
+  const ready = desktop ? Promise.resolve() : remember().then(file => {
+    if (file?.name===defaultName) handle = file;
+  }).catch(() => {});
 
   class Review extends Error {}
   const text = cell => String(cell?.v ?? '').trim();
@@ -80,7 +92,7 @@ window.MoistureLink = (() => {
     if (!ctx?.auto) return;
     fill(ctx, '');
     const batch = ctx.batch.value.trim(), spec = ctx.spec.value.trim();
-    if (!batch) return ctx.status('输入完整批号后自动核对水分表');
+    if (!batch) return ctx.status(handle ? `已关联 ${handle.name} · 请输入完整批号` : '请先关联共享目录中的水分表');
     if (!ctx.kind.value) return ctx.status('请选择原料或成品');
     ctx.status('正在核对水分表…');
     timer = setTimeout(async () => {
@@ -100,7 +112,9 @@ window.MoistureLink = (() => {
       } catch (err){
         if (token!==revision) return;
         fill(ctx, '');
-        if (err.name==='NotAllowedError'){
+        if (desktop && !(err instanceof Review)){
+          ctx.status('无法读取共享表，请检查网络或重新双击桌面入口','error');
+        } else if (err.name==='NotAllowedError'){
           ctx.authorize.hidden = false;
           ctx.status('水分表读取权限已失效，请重新授权或关联文件','error');
         } else {
@@ -147,6 +161,8 @@ window.MoistureLink = (() => {
       status(message, state=''){ line.textContent=message; line.className=state; }
     };
     kind.disabled = Boolean(tpl);
+    const link = $('[data-link]',panel);
+    link.hidden = desktop;
     for (const [key,input] of Object.entries({batch,spec,kind})){
       input.value = key==='kind' && tpl ? tpl.kind : get(prefix+key);
       input.oninput = () => {
@@ -180,14 +196,16 @@ window.MoistureLink = (() => {
       } catch { /* 浏览器拒绝授权时保留重新选文件的入口 */ }
       if (token===revision) ctx.status('未获得只读权限，请重新关联水分表','error');
     };
-    $('[data-link]',panel).onclick = async () => {
+    link.onclick = async () => {
       if (!window.showOpenFilePicker) return ctx.status('当前环境不能持续读取文件，请用桌面版 Edge 或 Chrome 打开，或手动填写','error');
       try {
-        const [file] = await window.showOpenFilePicker({multiple:false,types:[{description:'水分表',accept:{'application/vnd.ms-excel':['.xls']}}]});
+        const [file] = await window.showOpenFilePicker({id:'lab-moisture',multiple:false,types:[{description:'水分表',accept:{'application/vnd.ms-excel':['.xls']}}]});
         if (current!==ctx) return;
         await ready;
         if (current!==ctx) return;
+        if (file.name!==defaultName) return ctx.status(`未更换文件，请选择共享目录的「${defaultName}」`,'error');
         handle = file;
+        link.textContent='更换水分表';
         ctx.authorize.hidden = true;
         cache = null;
         set(prefix+'manual','');
@@ -198,7 +216,19 @@ window.MoistureLink = (() => {
         if (err.name!=='AbortError') ctx.status('关联失败，请检查浏览器权限','error');
       }
     };
-    mode(!get(prefix+'manual') && Boolean(batch.value));
+    const canDefault = () => !get(prefix+'manual') && !fields.some(f=>f.value);
+    mode(!get(prefix+'manual') && (Boolean(batch.value) || (handle && canDefault())));
+    ready.then(async () => {
+      if (current!==ctx || !handle) return;
+      link.textContent='更换水分表';
+      if (!ctx.auto && canDefault()) mode(true);
+      if (desktop || !ctx.auto || batch.value || !handle.queryPermission) return;
+      const state = await handle.queryPermission({mode:'read'}).catch(()=>'prompt');
+      if (current===ctx && ctx.auto && !batch.value && state!=='granted'){
+        ctx.authorize.hidden=false;
+        ctx.status('已记住水分表，请重新授权读取','error');
+      }
+    });
   }
   window.addEventListener('focus',()=>{ if (current?.auto) recompute(); });
   return { mount, refresh, snapshot };
