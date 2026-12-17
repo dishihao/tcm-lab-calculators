@@ -20,6 +20,25 @@
 
 *{box-sizing:border-box}
 
+.water-link{
+  margin:12px 0; padding:10px 14px; border-left:3px solid var(--accent);
+  background:#f2f6fc; font:14px/1.5 var(--table-data-font-family);
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+}
+.water-link label{display:flex;align-items:center;gap:6px}
+.water-link :is(input,select,button){
+  font:inherit; color:var(--ink); background:white; padding:4px 9px;
+  border:1px solid #becce0; border-radius:5px; height:32px;
+}
+.water-link input{width:150px;text-align:left;color:var(--pen)}
+.water-link [data-spec]{width:94px}
+.water-link button{cursor:pointer;color:var(--accent)}
+.water-link button:hover{border-color:currentColor}
+.water-link [data-link]{background:var(--accent);color:white}
+.water-link [role=status]{flex-basis:100%;color:#4b5c72;overflow-wrap:anywhere}
+.water-link [role=status].error{color:var(--bad)}
+.water-link [role=status].matched{color:var(--ok)}
+
 html,body{margin:0;padding:0}
 
 body{

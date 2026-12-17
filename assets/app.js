@@ -801,7 +801,8 @@ function load(){
 }
 function save(){
   try{
-    localStorage.setItem(LS_KEY, JSON.stringify({ store }));
+    const saved = window.MoistureLink?.snapshot(store) ?? store;
+    localStorage.setItem(LS_KEY, JSON.stringify({ store: saved }));
   }catch(e){ /* 隐私模式下 localStorage 可能不可用 */ }
 }
 
@@ -1919,6 +1920,11 @@ function syncDpSelects(){
 }
 
 function recompute(){
+  window.MoistureLink?.refresh();
+  computeRecords();
+}
+
+function computeRecords(){
   CALCS.forEach(computeCalc);
   computeAssay();
   syncDpSelects();
@@ -2386,6 +2392,7 @@ function showTab(id){
   curTab = id;
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === id));
   $$('.sheet').forEach(s => s.classList.toggle('active', s.dataset.sheet === id));
+  window.MoistureLink?.mount(id);
   if (id === 'physicochemical' && typeof PhysicochemicalStandards !== 'undefined') PhysicochemicalStandards.fitAnswers();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }

@@ -1,0 +1,205 @@
+/* SheetJS CE 0.20.3 (assets/vendor, Apache-2.0). Only the read handle is stored in IndexedDB. */
+'use strict';
+window.MoistureLink = (() => {
+  let handle, current, timer, revision = 0, cache;
+  const database = new Promise((resolve, reject) => {
+    const r = indexedDB.open('tcm-moisture', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = reject;
+  });
+  async function remember(file){
+    const db = await database;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('files', file ? 'readwrite' : 'readonly');
+      const files = tx.objectStore('files');
+      const req = file ? files.put(file, 'source') : files.get('source');
+      tx.oncomplete = () => resolve(req.result);
+      tx.onabort = reject;
+    });
+  }
+  const ready = remember().then(file => { handle = file; }).catch(() => {});
+
+  class Review extends Error {}
+  const text = cell => String(cell?.v ?? '').trim();
+  function match(book, kind, name, batch, spec){
+    const sheet = book.Sheets[kind];
+    const headers = ['品名','规格','批号','请验日期','检验日期','水分'];
+    if (!sheet?.['!ref'] || headers.some((h,i) => text(sheet['ABCDEF'[i]+'1']) !== h))
+      throw new Review(`${kind}表缺失或表头改变，请核对文件`);
+    const end = XLSX.utils.decode_range(sheet['!ref']).e;
+    const rows = [];
+    for (let i=2; i<=end.r+1; i++){
+      if (text(sheet['A'+i]) !== name || text(sheet['C'+i]) !== batch) continue;
+      if (!spec || text(sheet['B'+i]) === spec) rows.push(i);
+    }
+    if (!rows.length) throw new Review('未找到匹配记录，请核对品名、批号和规格');
+    if (rows.length !== 1) throw new Review(`匹配多条记录（第 ${rows.join('、')} 行），请核对规格及原表`);
+    const row = rows[0], cell = sheet['F'+row];
+    const fail = reason => { throw new Review(`${kind}第 ${row} 行：${reason}`); };
+    for (let c=0; c<=end.c; c++){
+      const col = XLSX.utils.encode_col(c), item = sheet[col+row];
+      if (item?.c?.length || (c<=5 && item?.f) || (text(item) && !text(sheet[col+'1']))) fail('有批注、公式或额外备注，请人工核对');
+    }
+    const code = sheet['C'+row];
+    if (code.t==='n' && (!Number.isSafeInteger(code.v) || code.w!==batch)) fail('批号显示格式异常');
+    if (!text(cell)) fail('尚未填写水分');
+    let value;
+    if (cell.t==='n' && /^0(?:\.0+)?%$/.test(cell.z)) value = cell.v*100;
+    else if (cell.t==='s' && /^\d+(?:\.\d+)?%$/.test(text(cell))) value = Number(text(cell).slice(0,-1));
+    if (!(value>0 && value<100) || Math.abs(value-Number(value.toFixed(1)))>1e-9) fail('水分数值、单位或精度异常，请人工核对');
+    return { row, spec:text(sheet['B'+row]), value:value.toFixed(1) };
+  }
+
+  async function read(fileHandle){
+    const file = await fileHandle.getFile();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    // Do not trust timestamps alone on a network share. Reuse parsing only for identical bytes.
+    if (!cache || cache.bytes.length!==bytes.length || !bytes.every((v,i)=>v===cache.bytes[i])){
+      cache = { bytes, book:XLSX.read(bytes,{cellNF:true, sheets:['原料','成品']}) };
+    }
+    return { book:cache.book, source:`${file.name} · 更新于 ${new Date(file.lastModified).toLocaleString('zh-CN',{hour12:false})}` };
+  }
+
+  function snapshot(data){
+    if (!current?.auto) return data;
+    const saved = {...data};
+    for (const field of current.fields) delete saved[field.dataset.k];
+    return saved;
+  }
+  function fill(ctx, value){
+    for (const field of ctx.fields){
+      field.value = value;
+      set(field.dataset.k, value);
+    }
+  }
+  function refresh(){
+    const ctx = current;
+    const token = ++revision;
+    clearTimeout(timer);
+    if (!ctx?.auto) return;
+    fill(ctx, '');
+    const batch = ctx.batch.value.trim(), spec = ctx.spec.value.trim();
+    if (!batch) return ctx.status('输入完整批号后自动核对水分表');
+    if (!ctx.kind.value) return ctx.status('请选择原料或成品');
+    ctx.status('正在核对水分表…');
+    timer = setTimeout(async () => {
+      let source = '';
+      try {
+        await ready;
+        if (token!==revision) return;
+        if (!handle) throw new Review('请先关联共享目录中的水分表');
+        const result = await read(handle);
+        if (token!==revision) return;
+        ctx.authorize.hidden = true;
+        source = result.source;
+        const found = match(result.book, ctx.kind.value, ctx.name, batch, spec);
+        fill(ctx, found.value);
+        ctx.status(`水分 ${found.value}% · ${ctx.kind.value}第 ${found.row} 行 · 规格 ${found.spec || '未填'} · ${source}`, 'matched');
+        computeRecords();
+      } catch (err){
+        if (token!==revision) return;
+        fill(ctx, '');
+        if (err.name==='NotAllowedError'){
+          ctx.authorize.hidden = false;
+          ctx.status('水分表读取权限已失效，请重新授权或关联文件','error');
+        } else {
+          ctx.status(err instanceof Review ? [err.message,source].filter(Boolean).join(' · ') : '无法读取水分表，请检查共享连接并重新关联', 'error');
+        }
+        computeRecords();
+      }
+    }, 180);
+  }
+
+  function mount(id){
+    if (current?.auto) fill(current,'');
+    current?.panel.remove();
+    current = null;
+    refresh();
+    if (!['extract','assay'].includes(id)) return;
+    const sheet = document.querySelector('.sheet.active');
+    const fields = $$('input[data-k]', sheet).filter(field => {
+      const key = field.dataset.k;
+      const m = key.match(/^(.+\.)Q(?:\.[12])?$/);
+      return m && (id==='extract' || dryBasisOf(m[1]));
+    });
+    if (!fields.length) return;
+    const prefix = id+'.water.';
+    const tpl = id==='assay' ? assayTemplate(get(AP+'template')) : qualityTemplateForCalc(id);
+    const name = tpl?.product || get(id+'.productName');
+    if (!name) return;
+    const panel = document.createElement('div');
+    panel.className = 'water-link no-print';
+    panel.innerHTML = `<strong>水分 · ${esc(name)}</strong>
+      <select aria-label="样品类别"><option value="">选择类别</option><option>原料</option><option>成品</option></select>
+      <label>批号<input data-batch autocomplete="off" placeholder="完整批号"></label>
+      <label>规格<input data-spec autocomplete="off" placeholder="可选"></label>
+      <button type="button" data-link>关联水分表</button>
+      <button type="button" data-authorize hidden>重新授权</button>
+      <button type="button" data-check>重新核对</button>
+      <button type="button" data-manual></button>
+      <div role="status"></div>`;
+    sheet.querySelector('.sheet-heading').after(panel);
+    const batch = $('[data-batch]',panel), spec = $('[data-spec]',panel), kind = $('select',panel);
+    const manual = $('[data-manual]',panel), line = $('[role=status]',panel);
+    const ctx = current = { panel, fields, batch, spec, kind, name,
+      authorize:$('[data-authorize]',panel),
+      status(message, state=''){ line.textContent=message; line.className=state; }
+    };
+    kind.disabled = Boolean(tpl);
+    for (const [key,input] of Object.entries({batch,spec,kind})){
+      input.value = key==='kind' && tpl ? tpl.kind : get(prefix+key);
+      input.oninput = () => {
+        set(prefix+key,input.value);
+        fill(ctx,'');
+        mode(!get(prefix+'manual'));
+      };
+    }
+    function mode(auto){
+      ctx.auto = auto;
+      for (const field of fields) field.readOnly = auto;
+      manual.textContent = auto ? '手动填写' : '自动匹配';
+      if (!auto) ctx.status('手动填写水分 · 输入批号可关联水分表，变更批次会清空水分');
+      recompute();
+    }
+    manual.onclick = () => {
+      set(prefix+'manual',ctx.auto?'1':'');
+      fill(ctx,'');
+      mode(!ctx.auto);
+    };
+    $('[data-check]',panel).onclick = () => {
+      set(prefix+'manual','');
+      mode(true);
+    };
+    ctx.authorize.onclick = async () => {
+      const token = revision;
+      try {
+        const permission = await handle.requestPermission({mode:'read'});
+        if (token!==revision) return;
+        if (permission==='granted') return $('[data-check]',panel).click();
+      } catch { /* 浏览器拒绝授权时保留重新选文件的入口 */ }
+      if (token===revision) ctx.status('未获得只读权限，请重新关联水分表','error');
+    };
+    $('[data-link]',panel).onclick = async () => {
+      if (!window.showOpenFilePicker) return ctx.status('当前环境不能持续读取文件，请用桌面版 Edge 或 Chrome 打开，或手动填写','error');
+      try {
+        const [file] = await window.showOpenFilePicker({multiple:false,types:[{description:'水分表',accept:{'application/vnd.ms-excel':['.xls']}}]});
+        if (current!==ctx) return;
+        await ready;
+        if (current!==ctx) return;
+        handle = file;
+        ctx.authorize.hidden = true;
+        cache = null;
+        set(prefix+'manual','');
+        mode(true);
+        if (!batch.value.trim()) ctx.status(`已关联 ${file.name} · 请输入完整批号`);
+        remember(file).catch(()=>{ if (current===ctx) $('[data-link]',panel).textContent='仅本次关联'; });
+      } catch (err){
+        if (err.name!=='AbortError') ctx.status('关联失败，请检查浏览器权限','error');
+      }
+    };
+    mode(!get(prefix+'manual') && Boolean(batch.value));
+  }
+  window.addEventListener('focus',()=>{ if (current?.auto) recompute(); });
+  return { mount, refresh, snapshot };
+})();
