@@ -1313,6 +1313,8 @@ function renderAssayPicker(tech, tpl){
           <button type="button" data-change-assay-product>更换品名</button>
         </div>` : `
         <div class="quality-search-row">
+          <input type="search" class="quality-search" data-assay-filter autocomplete="off"
+            aria-label="筛选色谱品名" placeholder="输入品名筛选，回车选定">
           <select class="quality-search" data-assay-search
             aria-label="选择${tech === 'gc' ? '气相' : '液相'}品名">
             <option value="">请选择品名（共 ${products.length} 个）</option>
@@ -1905,13 +1907,16 @@ function computeAssay(scope = AP, templateOverride = null){
  * 平均值的修约位数是从限度推导的，用户改限度时要让位数选择器跟着走。
  * 只在用户没有手动指定位数时同步 —— 手改过的不动，且不整页重绘（否则输入框会丢焦点）。
  */
-function syncDpSelects(){
+function syncDpSelects(project){
   const put = (key, val) => {
     if (store[key] !== undefined && store[key] !== '') return;   // 用户手改过
     const s = document.querySelector(`select[data-k="${CSS.escape(key)}"]`);
     if (s) s.value = String(val);
   };
-  CALCS.forEach(c => put(`${c.id}.dp.mean`, calcDp(c, 'mean')));
+  CALCS.forEach(c => {
+    if (!project || project===c.id) put(`${c.id}.dp.mean`, calcDp(c, 'mean'));
+  });
+  if (project && project!=='assay') return;
   const assayGroup = assayGroupFromStore();
   (assayGroup.length ? assayGroup : [null]).forEach((template, index) => {
     const prefix = template ? assayPrefixFor(index, template) : AP;
@@ -1919,15 +1924,16 @@ function syncDpSelects(){
   });
 }
 
-function recompute(){
+function recompute(project){
   window.MoistureLink?.refresh();
-  computeRecords();
+  computeRecords(project);
 }
 
-function computeRecords(){
-  CALCS.forEach(computeCalc);
-  computeAssay();
-  syncDpSelects();
+function computeRecords(project){
+  // Rebuilds still populate every sheet. Editing a field only affects its own project.
+  CALCS.forEach(c => { if (!project || project===c.id) computeCalc(c); });
+  if (!project || project==='assay') computeAssay();
+  syncDpSelects(project);
   save();
 }
 
@@ -2399,10 +2405,24 @@ function showTab(id){
 
 /* ---------------------------------------------------------------- 事件 */
 
+function filterAssayProducts(input){
+  const select = input.parentElement.querySelector('[data-assay-search]');
+  const query = input.value.trim();
+  const names = [...new Set(assayTemplatesForTech(techOf()).map(t=>t.product))]
+    .filter(name=>name.includes(query)).sort((a,b)=>a.localeCompare(b,'zh-CN'));
+  select.replaceChildren(new Option(names.length ? `请选择品名（共 ${names.length} 个）` : '没有匹配品名',''),
+    ...names.map(name=>new Option(name,name)));
+  return names;
+}
+
 document.addEventListener('input', e => {
   const t = e.target;
   if (projectResetting) return;
   if (!t.isConnected) return;
+  if (t.matches('[data-assay-filter]')){
+    filterAssayProducts(t);
+    return;
+  }
   if (t.matches('[data-identification-search]')){
     renderIdentificationSearchResults(t.dataset.identificationSearch, t.value);
     return;
@@ -2413,7 +2433,7 @@ document.addEventListener('input', e => {
   }
   if (!t.dataset || !t.dataset.k) return;
   set(t.dataset.k, t.type === 'checkbox' ? (t.checked ? '1' : '') : t.value);
-  recompute();
+  recompute(t.closest('.sheet')?.dataset.sheet);
 });
 
 document.addEventListener('change', e => {
@@ -2452,7 +2472,7 @@ document.addEventListener('change', e => {
     build(); showTab('assay');
     return;
   }
-  recompute();
+  recompute(t.closest('.sheet')?.dataset.sheet);
 });
 
 document.addEventListener('click', e => {
@@ -2555,6 +2575,48 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode===229 || e.ctrlKey || e.metaKey || e.altKey) return;
+  const target = e.target;
+  if (target.matches('[data-assay-filter]') && ['Enter','ArrowDown'].includes(e.key)){
+    e.preventDefault();
+    const names = filterAssayProducts(target);
+    const query = target.value.trim();
+    if (e.key==='Enter' && query && (names.includes(query) || names.length===1)){
+      selectAssayProduct(names.includes(query) ? query : names[0]);
+    } else if (names.length) target.parentElement.querySelector('select').focus();
+    return;
+  }
+  if (target.matches('[data-quality-search],[data-identification-search],.quality-result')){
+    const picker = target.closest('.quality-picker');
+    const results = picker ? $$('.quality-results:not([hidden]) .quality-result',picker) : [];
+    if (results.length && ['ArrowDown','ArrowUp'].includes(e.key)){
+      e.preventDefault();
+      const index = results.indexOf(target);
+      if (e.key==='ArrowDown') results[Math.min(index+1,results.length-1)].focus();
+      else if (index===0) picker.querySelector('input[type=search]').focus();
+      else results[index<0 ? results.length-1 : index-1].focus();
+      return;
+    }
+    if (e.key==='Enter' && target.tagName==='INPUT' && results.length){
+      e.preventDefault();
+      const exact = results.find(b=>b.querySelector('span').textContent===target.value.trim());
+      if (exact || results.length===1) (exact || results[0]).click();
+      else results[0].focus();
+      return;
+    }
+  }
+  if (e.key==='Enter' && target.matches('input[data-k][type=text],input[data-k][type=number]')){
+    const sheet = target.closest('.sheet.active');
+    if (!sheet) return;
+    const fields = $$('input[data-k][type=text],input[data-k][type=number]',sheet)
+      .filter(el=>!el.disabled && !el.readOnly && el.getClientRects().length);
+    const index = fields.indexOf(target);
+    if (index<0) return;
+    e.preventDefault();
+    const next = fields[index+(e.shiftKey ? -1 : 1)];
+    if (next){ next.focus(); next.select(); }
+    return;
+  }
   if (e.key === 'Escape' && e.target.matches('[data-identification-search]')){
     const box = document.querySelector(
       `[data-identification-results="${CSS.escape(e.target.dataset.identificationSearch)}"]`

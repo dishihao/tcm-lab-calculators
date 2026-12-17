@@ -34,19 +34,38 @@ window.MoistureLink = (() => {
 
   class Review extends Error {}
   const text = cell => String(cell?.v ?? '').trim();
+  // Index by sheet identity: a changed workbook gets a fresh index.
+  const sheetRows = new WeakMap();
+  function productRows(sheet,end,name){
+    if (!sheetRows.has(sheet)){
+      const index = new Map();
+      for (let row=2; row<=end.r+1; row++){
+        const product = text(sheet['A'+row]);
+        if (!product) continue;
+        if (!index.has(product)) index.set(product, []);
+        index.get(product).push(row);
+      }
+      sheetRows.set(sheet,index);
+    }
+    return sheetRows.get(sheet).get(name) || [];
+  }
   function match(book, kind, name, batch, spec){
     const sheet = book.Sheets[kind];
     const headers = ['品名','规格','批号','请验日期','检验日期','水分'];
     if (!sheet?.['!ref'] || headers.some((h,i) => text(sheet['ABCDEF'[i]+'1']) !== h))
       throw new Review(`${kind}表缺失或表头改变，请核对文件`);
     const end = XLSX.utils.decode_range(sheet['!ref']).e;
-    const rows = [];
-    for (let i=2; i<=end.r+1; i++){
-      if (text(sheet['A'+i]) !== name || text(sheet['C'+i]) !== batch) continue;
-      if (!spec || text(sheet['B'+i]) === spec) rows.push(i);
-    }
+    const short = kind==='原料' && /^\d{6}$/.test(batch);
+    const rows = productRows(sheet,end,name).filter(i => {
+      const full = text(sheet['C'+i]);
+      const matches = full===batch || (short && /^YLD?\d{3}-\d{6}$/.test(full) && full.endsWith(batch));
+      return matches && (!spec || text(sheet['B'+i])===spec);
+    });
     if (!rows.length) throw new Review('未找到匹配记录，请核对品名、批号和规格');
-    if (rows.length !== 1) throw new Review(`匹配多条记录（第 ${rows.join('、')} 行），请核对规格及原表`);
+    if (rows.length !== 1){
+      const choices = rows.map(i=>`${text(sheet['C'+i])} / ${text(sheet['B'+i]) || '未填规格'}（第${i}行）`);
+      throw new Review(`匹配多条记录：${choices.join('、')}。请核对完整批号及规格`);
+    }
     const row = rows[0], cell = sheet['F'+row];
     const fail = reason => { throw new Review(`${kind}第 ${row} 行：${reason}`); };
     for (let c=0; c<=end.c; c++){
@@ -60,17 +79,22 @@ window.MoistureLink = (() => {
     if (cell.t==='n' && /^0(?:\.0+)?%$/.test(cell.z)) value = cell.v*100;
     else if (cell.t==='s' && /^\d+(?:\.\d+)?%$/.test(text(cell))) value = Number(text(cell).slice(0,-1));
     if (!(value>0 && value<100) || Math.abs(value-Number(value.toFixed(1)))>1e-9) fail('水分数值、单位或精度异常，请人工核对');
-    return { row, spec:text(sheet['B'+row]), value:value.toFixed(1) };
+    return { row, batch:text(code), spec:text(sheet['B'+row]), value:value.toFixed(1) };
   }
 
   async function read(fileHandle){
     const file = await fileHandle.getFile();
     const bytes = new Uint8Array(await file.arrayBuffer());
     // Do not trust timestamps alone on a network share. Reuse parsing only for identical bytes.
-    if (!cache || cache.bytes.length!==bytes.length || !bytes.every((v,i)=>v===cache.bytes[i])){
+    if (!cache || cache.bytes.length!==bytes.length || !sameBytes(cache.bytes,bytes)){
       cache = { bytes, book:XLSX.read(bytes,{cellNF:true, sheets:['原料','成品']}) };
     }
     return { book:cache.book, source:`${file.name} · 更新于 ${new Date(file.lastModified).toLocaleString('zh-CN',{hour12:false})}` };
+  }
+
+  function sameBytes(previous, next){
+    for (let i=0; i<next.length; i++) if (next[i]!==previous[i]) return false;
+    return true;
   }
 
   function snapshot(data){
@@ -92,7 +116,7 @@ window.MoistureLink = (() => {
     if (!ctx?.auto) return;
     fill(ctx, '');
     const batch = ctx.batch.value.trim(), spec = ctx.spec.value.trim();
-    if (!batch) return ctx.status(handle ? `已关联 ${handle.name} · 请输入完整批号` : '请先关联共享目录中的水分表');
+    if (!batch) return ctx.status(handle ? `已关联 ${handle.name} · 请输入${ctx.batch.placeholder}` : '请先关联共享目录中的水分表');
     if (!ctx.kind.value) return ctx.status('请选择原料或成品');
     ctx.status('正在核对水分表…');
     timer = setTimeout(async () => {
@@ -107,8 +131,8 @@ window.MoistureLink = (() => {
         source = result.source;
         const found = match(result.book, ctx.kind.value, ctx.name, batch, spec);
         fill(ctx, found.value);
-        ctx.status(`水分 ${found.value}% · ${ctx.kind.value}第 ${found.row} 行 · 规格 ${found.spec || '未填'} · ${source}`, 'matched');
-        computeRecords();
+        ctx.status(`水分 ${found.value}% · 批号 ${found.batch} · 规格 ${found.spec || '未填'} · ${ctx.kind.value}第 ${found.row} 行 · ${source}`, 'matched');
+        computeRecords(curTab);
       } catch (err){
         if (token!==revision) return;
         fill(ctx, '');
@@ -120,7 +144,7 @@ window.MoistureLink = (() => {
         } else {
           ctx.status(err instanceof Review ? [err.message,source].filter(Boolean).join(' · ') : '无法读取水分表，请检查共享连接并重新关联', 'error');
         }
-        computeRecords();
+        computeRecords(curTab);
       }
     }, 180);
   }
@@ -175,11 +199,12 @@ window.MoistureLink = (() => {
       };
     }
     function mode(auto){
+      batch.placeholder = kind.value==='原料' ? '后六位或完整批号' : '完整批号';
       ctx.auto = auto;
       for (const field of fields) field.readOnly = auto;
       manual.textContent = auto ? '手动填写' : '自动匹配';
       if (!auto) ctx.status('手动填写水分 · 输入批号可关联水分表，变更批次会清空水分');
-      recompute();
+      recompute(id);
     }
     manual.onclick = () => {
       set(prefix+'manual',ctx.auto?'1':'');
@@ -213,7 +238,7 @@ window.MoistureLink = (() => {
         cache = null;
         set(prefix+'manual','');
         mode(true);
-        if (!batch.value.trim()) ctx.status(`已关联 ${file.name} · 请输入完整批号`);
+
         remember(file).catch(()=>{ if (current===ctx) $('[data-link]',panel).textContent='仅本次关联'; });
       } catch (err){
         if (err.name!=='AbortError') ctx.status('关联失败，请检查浏览器权限','error');
@@ -233,6 +258,6 @@ window.MoistureLink = (() => {
       }
     });
   }
-  window.addEventListener('focus',()=>{ if (current?.auto) recompute(); });
+  window.addEventListener('focus',()=>{ if (current?.auto) recompute(curTab); });
   return { mount, refresh, snapshot };
 })();

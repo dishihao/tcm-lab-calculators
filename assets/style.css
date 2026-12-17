@@ -239,6 +239,14 @@ td.spanall{background:#fdfdfd}
   display:flex; align-items:center; justify-content:space-between; gap:12px;
 }
 .sheet-heading .sec{margin-right:auto}
+@media screen and (min-width:850px){
+  .sheet-heading:has(.initialize-button)::after{
+    content:'Enter 下一格　Shift + Enter 上一格';
+    font:12px/1.5 var(--table-data-font-family);color:#536378;
+  }
+  .sheet-heading .initialize-button{order:1}
+}
+.sheet.active input[data-k]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .initialize-button{
   flex:0 0 auto; padding:6px 16px; cursor:pointer;
   border:1px solid #b59672; border-radius:4px;
@@ -281,6 +289,8 @@ td.spanall{background:#fdfdfd}
 .quality-picker-title{display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; margin-bottom:8px}
 .quality-picker-title span{color:#777; font-size:12px}
 .quality-search-row{display:flex; flex-wrap:wrap; gap:8px}
+.assay-picker .quality-search-row .quality-search{flex:1 1 220px;min-width:0}
+.quality-search-count::after{content:'　↑ ↓ 选择 · Enter 确认';color:#536378}
 .quality-search{
   width:min(520px,100%); padding:7px 10px;
   border:1px solid #999; border-radius:4px; background:#fff; color:#222;

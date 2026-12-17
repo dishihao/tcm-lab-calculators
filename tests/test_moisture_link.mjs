@@ -32,7 +32,9 @@ try{
       for(const [kind,name,batch] of [['原料','广藿香','YL-01'],['成品','巴戟肉',231101]]){
         const sheet=XLSX.utils.aoa_to_sheet([['品名','规格','批号','请验日期','检验日期','水分'],
           [name,'统',batch,'','',value],[name,'统','02','','','8.5%实测13.4%'],
-          [name,'统','03','','','9%'],[name,'选','03','','','7%'],['阿胶','统','04','','','10%']]);
+          [name,'统','03','','','9%'],[name,'选','03','','','7%'],['阿胶','统','04','','','10%'],
+          [name,'统','YL001-260801','','','11.7%'],['其他','统','YL002-260801','','','8%'],
+          [name,'统','YL003-260802','','','9%'],[name,'统','YLD003-260802','','','7%']]);
         sheet.F2.z='0.00%'; XLSX.utils.book_append_sheet(book,sheet,kind);
       }
       const w=await handle.createWritable(); await w.write(XLSX.write(book,{type:'array',bookType:'xls'}));await w.close();
@@ -46,6 +48,11 @@ try{
     const fields=[...document.querySelectorAll('.sheet.active input[data-k*=".Q"]')];
     return fields.length&&fields.every(t=>t.value===v && get(t.dataset.k)===v);
   },value,{timeout:5000});
+  await batch.fill('260801');await expectQ('11.7');
+  assert.match(await panel.innerText(),/YL001-260801/);
+  await batch.fill('260802');await panel.getByText(/多条/).waitFor({timeout:2500});await expectQ('');
+  await batch.fill('YLD003-260802');await expectQ('7.0');
+  await batch.fill('YL999-260801');await panel.getByText(/未找到/).waitFor({timeout:2500});await expectQ('');
   await batch.fill('YL-01');await expectQ('12.0');
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem(LS_KEY)).store['assay.Q']),undefined);
   await page.evaluate(()=>updateWater(0.135));
@@ -56,6 +63,7 @@ try{
   await panel.locator('[data-spec]').fill('选');await expectQ('7.0');
   await page.evaluate(()=>applyQualityTemplate('extract','q-extract-nbym9r'));
   await panel.getByText(/已关联 水分 \.xls/).waitFor({timeout:2000});
+  await batch.fill('260801');await panel.getByText(/未找到/).waitFor({timeout:2500});await expectQ('');
   await batch.fill('231101');await expectQ('13.5');
   for(const [field,value] of Object.entries({W0b:'10',W1:'10.1',Ws:'2',V:'100',Vs:'25'})){
     await page.locator(`[data-k="extract.${field}.1"]`).fill(value);
