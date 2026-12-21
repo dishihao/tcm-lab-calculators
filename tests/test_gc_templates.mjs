@@ -608,6 +608,7 @@ assert(await field(page, 'assay.Cref').inputValue() === '', '切回薄荷后恢�
 
 // 两成分总量模板。
 await chooseTemplate(page, 'flax-linoleic');
+await field(page, 'assay.plates').fill('50000');
 await fillPeaks(page, 'assay.refA', [100, 100, 100, 100, 100]);
 await field(page, 'assay.Cref').fill('1');
 await field(page, 'assay.Q').fill('0');

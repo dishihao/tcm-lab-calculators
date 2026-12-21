@@ -98,7 +98,9 @@ const frac = (n, d) => `<span class="frac"><span class="num">${n}</span><span cl
  */
 function summarize(xRaw, indDp, he){
   const x = xRaw.map(v => isFinite(v) ? roundTo(v, indDp, he) : NaN);
-  return { x, mean: mean(x), rd: relDev(x[0], x[1]) };
+  // 峰面积均值允许忽略空针；平行样汇总必须有两份有效结果。
+  const complete = x.length === 2 && x.every(Number.isFinite);
+  return { x, mean: complete ? mean(x) : NaN, rd: relDev(x[0], x[1]) };
 }
 
 /* ---------------------------------------------------------------- 色谱方法 */
@@ -800,8 +802,10 @@ function load(){
   }catch(e){ /* 忽略损坏的本地数据 */ }
 }
 function save(){
+  const water = window.MoistureLink?.snapshot(store) ?? store;
+  const saved = window.ReferenceLink?.snapshot(water) ?? water;
+  if (window.LedgerLink?.active()) return window.LedgerLink.autosave(saved);
   try{
-    const saved = window.MoistureLink?.snapshot(store) ?? store;
     localStorage.setItem(LS_KEY, JSON.stringify({ store: saved }));
   }catch(e){ /* 隐私模式下 localStorage 可能不可用 */ }
 }
@@ -1622,6 +1626,7 @@ function renderAssaySheet(options = {}){
           ${get(pre + 'limop') === 'range' ? `～ ${ii('limmax', '', 'w120')}` : ''} ${esc(unit)}
         </span>
         <span class="judge none" id="assay.judge">待计算</span>
+        <strong id="assay.trial" data-trial-note hidden>仅供试算 · 对照品效期待核</strong>
       </div>
     </div>
 
@@ -1641,11 +1646,13 @@ function renderAssaySheet(options = {}){
 
 /* ---------------------------------------------------------------- 计算 */
 
-function judge(el, val, op, lim, max){
+function judge(el, val, op, lim, max, pair){
   const j = document.getElementById(el);
   if (!j) return;
   if (!isFinite(val) || !isFinite(lim) || (op === 'range' && !isFinite(max))){
-    j.className = 'judge none'; j.textContent = '待计算';
+    j.className = 'judge none';
+    const missing = pair?.findIndex(value => !Number.isFinite(value));
+    j.textContent = missing >= 0 && pair.some(Number.isFinite) ? `待补第${missing+1}份` : '待计算';
     return;
   }
   const pass = op === 'range' ? (val >= lim && val <= max)
@@ -1706,6 +1713,8 @@ function computeCalc(c){
   const meanDp = calcDp(c, 'mean');
 
   const computed = c.compute(g, gs);
+  const checks = window.LabCheck?.check(c.id+'.');
+  computed.x = computed.x.map((value,i)=>checks?.bad(i+1) ? NaN : value);
   const r = summarize(computed.x, indDp, he);
 
   Object.entries(computed.outputs || {}).forEach(([key, value]) => {
@@ -1722,7 +1731,7 @@ function computeCalc(c){
   setOut(`${c.id}.out.RD`,   isFinite(r.rd)   ? fmt(r.rd, 1, he)        : '');
   setOut(`${c.id}.out.MEAN`, isFinite(r.mean) ? fmt(r.mean, meanDp, he) : '');
 
-  const sub = c.subst(g, indDp, he, gs, raw, rawGs).filter(Boolean).join('<br>');
+  const sub = c.subst(g, indDp, he, gs, raw, rawGs).filter((line,i)=>line && !checks?.bad(i+1)).join('<br>');
   const se = document.getElementById(`${c.id}.subst`);
   if (se){
     se.innerHTML = sub + (isFinite(r.mean)
@@ -1734,7 +1743,8 @@ function computeCalc(c){
 
   const op  = get(`${c.id}.limop`) || (c.id === 'extract' ? 'ge' : 'le');
   const lim = getN(`${c.id}.limval`);
-  judge(`${c.id}.judge`, isFinite(r.mean) ? roundTo(r.mean, meanDp, he) : NaN, op, lim);
+  judge(`${c.id}.judge`, isFinite(r.mean) ? roundTo(r.mean, meanDp, he) : NaN, op, lim, undefined, r.x);
+  checks?.show();
 }
 
 function meanCalculation(x, average, indDp, meanDp, he, unit){
@@ -1777,18 +1787,27 @@ function computeAssay(scope = AP, templateOverride = null){
   if (echo) echo.textContent = get(pre + 'name') || '待测成分';
 
   /* 对照品 */
-  const refA = assayShotFields(shotLayout, 'refA', ASSAY.refShots, pre).map(getN).filter(isFinite);
+  const checks = window.LabCheck?.check(pre);
+  const incomplete = [];
+  function completeShots(stem, count){
+    const keys = assayShotFields(shotLayout, stem, count, pre);
+    const values = keys.map(getN);
+    if (values.every(v=>Number.isFinite(v) && v>0)) return values;
+    incomplete.push(stem);
+    return [];
+  }
+  const refA = completeShots('refA', ASSAY.refShots);
   const Aref = mean(refA);
   const curveReadback = shotLayout?.quantification === 'curve-readback';
   const rsd  = curveReadback ? getN(pre + 'curveRsd') : refA.length >= 2 ? sd(refA) / Aref * 100 : NaN;
   if (curveReadback) for (const level of [1,2]) {
-    setOut(`${pre}out.curveA.${level}`, fmtArea(mean(assayShotFields(shotLayout, `curveA.${level}`, 0, pre).map(getN))));
+    setOut(`${pre}out.curveA.${level}`, fmtArea(mean(completeShots(`curveA.${level}`, 0))));
   }
   setOut(`${pre}out.Aref`, fmtArea(Aref));
   setOut(`${pre}out.RSD`,  isFinite(rsd)  ? fmt(rsd, 1, he) : '');
 
   const refIS = mode === 'internal'
-    ? assayShotFields(shotLayout, 'refIS', ASSAY.refShots, pre).map(getN).filter(isFinite)
+    ? completeShots('refIS', ASSAY.refShots)
     : [];
   const ISref = mean(refIS);
   setOut(`${pre}out.ISref`, fmtArea(ISref));
@@ -1822,17 +1841,18 @@ function computeAssay(scope = AP, templateOverride = null){
   setOut(`${pre}out.factor`, isFinite(factor) ? factor.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : '');
 
   const A = [1,2].map(s => {
-    const shots = assayShotFields(shotLayout, `smpA.${s}`, ASSAY.smpShots, pre).map(getN).filter(isFinite);
+    const shots = completeShots(`smpA.${s}`, ASSAY.smpShots);
     return shots.length ? mean(shots) : NaN;
   });
   [1,2].forEach(s => setOut(`${pre}out.A.${s}`, fmtArea(A[s-1])));
   const AIS = mode === 'internal' ? [1,2].map(s => {
-    const shots = assayShotFields(shotLayout, `smpIS.${s}`, ASSAY.smpShots, pre).map(getN).filter(isFinite);
+    const shots = completeShots(`smpIS.${s}`, ASSAY.smpShots);
     return shots.length ? mean(shots) : NaN;
   }) : [NaN, NaN];
   [1,2].forEach(s => setOut(`${pre}out.IS.${s}`, fmtArea(AIS[s-1])));
 
   const xRaw = [1,2].map(s => {
+    if (checks?.bad(s) || (get(pre+'useS')==='1' && !isFinite(getN(pre+'refPurity')))) return NaN;
     const qFactor = qFactorFor(s);
     const Ws = getN(`${pre}Ws.${s}`), f = getN(`${pre}f.${s}`), Ai = A[s-1];
     if (curveReadback) {
@@ -1859,6 +1879,7 @@ function computeAssay(scope = AP, templateOverride = null){
 
   /* 代入过程 */
   const lines = [1,2].map(s => {
+    if (!isFinite(x[s-1])) return '';
     const qFactor = qFactorFor(s);
     const Ws = getN(`${pre}Ws.${s}`), f = getN(`${pre}f.${s}`), Ai = A[s-1];
     const WsText = sourceText(`${pre}Ws.${s}`, Ws);
@@ -1900,7 +1921,24 @@ function computeAssay(scope = AP, templateOverride = null){
   setOut(`${pre}out.TOTAL`, isFinite(total) ? fmt(total, meanDp, he) : '');
   const verdictValue = tpl && tpl.totalLabel ? total : mn;
   judge(`${pre}judge`, isFinite(verdictValue) ? roundTo(verdictValue, meanDp, he) : NaN,
-        get(pre + 'limop') || 'ge', getN(pre + 'limval'), getN(pre + 'limmax'));
+        get(pre + 'limop') || 'ge', getN(pre + 'limval'), getN(pre + 'limmax'), x);
+  const warnings=[];
+  const plates=getN(pre+'plates');
+  if (Number.isFinite(plates) && plates<platesLim) warnings.push(`理论板数 ${plates} < ${platesLim}`);
+  if (Number.isFinite(rsd) && roundTo(rsd,1,he)>rsdLim) warnings.push(`RSD 超过 ${rsdLim}%`);
+  if (Number.isFinite(isRsd) && roundTo(isRsd,1,he)>rsdLim) warnings.push(`内标 RSD 超过 ${rsdLim}%`);
+  const verdict=document.getElementById(pre+'judge');
+  if (verdict && (warnings.length || incomplete.length)){
+    verdict.className='judge none';
+    verdict.textContent=warnings.length ? '系统适用性异常' : '待补峰面积';
+  }
+  if (incomplete.length) warnings.push('峰面积不全或无效');
+  if (isFinite(mn) && (!isFinite(plates)||!isFinite(rsd)) && !warnings.length){
+    warnings.push('系统适用性待核，仅供试算');
+    if(verdict){verdict.className='judge none';verdict.textContent='系统适用性待核';}
+  }
+  window.ExpiryCheck?.trial(pre);
+  checks?.show(warnings);
 }
 
 /**
@@ -1926,6 +1964,7 @@ function syncDpSelects(project){
 
 function recompute(project){
   window.MoistureLink?.refresh();
+  window.ReferenceLink?.refresh();
   computeRecords(project);
 }
 
@@ -1935,6 +1974,7 @@ function computeRecords(project){
   if (!project || project==='assay') computeAssay();
   syncDpSelects(project);
   save();
+  window.BatchBook?.render();
 }
 
 /* ---------------------------------------------------------------- 挂载 */
@@ -2334,6 +2374,7 @@ function initializeProject(projectId){
     ? ASSAY.tab
     : (IDENTIFICATION_PROJECT_BY_ID.get(projectId) || CALCS.find(item => item.id === projectId) || {}).tab;
   if (!tab || !window.confirm(`确定初始化“${tab}”吗？\n当前项目已填写的检验数据将被清空，所选品种模板和标准规定会保留。`)) return;
+  window.LedgerLink?.edited();
   if (projectId === 'assay') initializeAssayProject();
   else if (IDENTIFICATION_PROJECT_BY_ID.has(projectId)) initializeIdentificationProject(projectId);
   else initializeQualityProject(projectId);
@@ -2398,7 +2439,10 @@ function showTab(id){
   curTab = id;
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === id));
   $$('.sheet').forEach(s => s.classList.toggle('active', s.dataset.sheet === id));
+  window.LedgerLink?.bind(id);
+  window.ReferenceLink?.mount(id);
   window.MoistureLink?.mount(id);
+  window.BatchBook?.render();
   if (id === 'physicochemical' && typeof PhysicochemicalStandards !== 'undefined') PhysicochemicalStandards.fitAnswers();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -2552,7 +2596,10 @@ document.addEventListener('click', e => {
     return;
   }
   const tab = e.target.closest('.tab');
-  if (tab){ showTab(tab.dataset.tab); return; }
+  if (tab){
+    if (!window.LedgerLink?.openProject(tab.dataset.tab)) showTab(tab.dataset.tab);
+    return;
+  }
   if (e.target.closest('[data-apply-assay-product]')){
     const input = document.querySelector('[data-assay-product]');
     if (input) applyAssayProduct(input.value);
@@ -2641,3 +2688,4 @@ document.addEventListener('keydown', e => {
 
 load();
 build();
+window.LedgerLink?.init();

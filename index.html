@@ -2,13 +2,16 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#103e3b" media="(max-width: 820px)">
 <title>中药饮片化验室检验记录与计算工具</title>
 <meta name="description" content="中药饮片检验记录与计算工具：杂质、水分、总灰分、浸出物、二氧化硫、理化鉴别、液相/气相含量测定；支持按品种选择原料和成品模板。">
-<link rel="stylesheet" href="assets/style.css?v=20261217-quick">
+<link rel="stylesheet" href="assets/style.css?v=20261218-mixture">
+<link rel="stylesheet" href="assets/mobile.css?v=20261221-1">
 </head>
 <body>
 
+<aside id="ledger" class="no-print"></aside>
 <nav class="tabs no-print" id="tabs"></nav>
 
 <main id="sheets"></main>
@@ -38,7 +41,13 @@
 <script src="assets/physicochemical-methods.js?v=20261204-method-catalog"></script>
 <script src="assets/physicochemical-runtime.js?v=20261020-standard-answers"></script>
 <script src="assets/vendor/xlsx.full.min.js?v=0.20.3"></script>
-<script src="assets/moisture-link.js?v=20261217-quick"></script>
-<script src="assets/app.js?v=20261217-quick"></script>
+<script src="assets/moisture-link.js?v=20261217-ledger"></script>
+<script src="assets/expiry-check.js?v=20261218-qc"></script>
+<script src="assets/reference-link.js?v=20261218-mixture"></script>
+<script src="assets/batch-book.js?v=20261218-qc"></script>
+<script src="assets/ledger-link.js?v=20261218-mixture"></script>
+<script src="assets/lab-check.js?v=20261218-qc"></script>
+<script src="assets/app.js?v=20261218-qc"></script>
+<script src="assets/mobile.js?v=20261221-1"></script>
 </body>
 </html>

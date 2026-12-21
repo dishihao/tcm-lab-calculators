@@ -75,6 +75,14 @@ try{
     },kind);
     assert(result,`${kind}: missing source fixture`);
     assert.equal(result.mean,result.expected,`${kind}: source concentration conversion is wrong`);
+    const incomplete=await page.evaluate(()=>{
+      const prior=store['assay.Ws.1'];
+      store['assay.Ws.1']='';computeAssay();
+      const labels=['assay.out.MEAN','assay.judge'].map(key=>document.getElementById(key).innerText.trim());
+      store['assay.Ws.1']=prior;computeAssay();
+      return labels;
+    });
+    assert.deepEqual(incomplete,['','待补第1份'],`${kind}: 缺一份平行样不能判定`);
     if(kind==='internal'){
       const result=await page.evaluate(()=>{store['assay.Cis.2']='0.5';computeAssay();return [Number(document.getElementById('assay.out.factor').textContent),Number(document.getElementById('assay.out.X.1').textContent),Number(document.getElementById('assay.out.X.2').textContent)];});
       assert.deepEqual(result,[8,1,2],'internal reference factor and per-sample concentration must remain separate');

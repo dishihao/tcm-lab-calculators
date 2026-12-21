@@ -46,6 +46,13 @@ try{
     const sampleTexts=await Promise.all([1,2].map(i=>page.locator(`[id="${project}.out.X.${i}"]`).innerText()));
     assert.equal(await meanStep.locator('.num').innerText(),sampleTexts.map(s=>s.replace(/[^\d.+-]/g,'')).join(' + '));
     assert.equal(await meanStep.locator('.den').innerText(),'2');
+    const second=page.locator(`[data-k="${project}.${project==='impurity'?'M':'Ws'}.2"]`);
+    const previous=await second.inputValue();
+    await second.fill('');
+    assert.equal((await page.locator(`[id="${project}.out.MEAN"]`).innerText()).trim(),'',`${project}: 单份结果不得作为平行平均值`);
+    assert.equal(await page.locator(`[id="${project}.judge"]`).innerText(),'待补第2份');
+    await second.fill(previous);
+    assert.equal(await meanStep.count(),1);
     if(project==='moisture'){
       assert(!(await page.locator('[id="moisture.out.X.1"]').innerText()).endsWith('%'),
         '左侧已有 % 单位时水分单值右侧不应重复显示');
@@ -113,7 +120,7 @@ try{
   const moisturePrecisionTemplate=await page.evaluate(() => QUALITY_TEMPLATES.find(item =>
     item.item==='moisture' && item.methodType!=='fourth' && QUANTITATIVE_RECORD_LAYOUTS.templates[item.id]?.status==='mapped'));
   await page.evaluate(id => { applyQualityTemplate('moisture',id); showTab('moisture'); }, moisturePrecisionTemplate.id);
-  for(const [key,value] of Object.entries({W0b:'100.00',Ws:'10.00',W1b:'109.00'})){
+  for(const [key,value] of Object.entries({W0a:'100.00',W0b:'100.00',Ws:'10.00',W1a:'109.00',W1b:'109.00'})){
     for(const sample of [1,2]) await page.locator(`[data-k="moisture.${key}.${sample}"]`).fill(value);
   }
   const moistureSubstitution=await page.locator('#moisture\\.subst').innerText();

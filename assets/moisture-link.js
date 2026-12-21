@@ -1,8 +1,9 @@
 /* SheetJS CE 0.20.3 (assets/vendor, Apache-2.0). Only the read handle is stored in IndexedDB. */
 'use strict';
-window.MoistureLink = (() => {
+function createMoistureLink(XLSX, serverOnly=false){
   let handle, current, timer, revision = 0, cache;
-  const database = new Promise((resolve, reject) => {
+  const mobile = !serverOnly && !!document.head.querySelector('meta[name="lab-mobile"]');
+  const database = !serverOnly && !mobile && new Promise((resolve, reject) => {
     const r = indexedDB.open('tcm-moisture', 1);
     r.onupgradeneeded = () => r.result.createObjectStore('files');
     r.onsuccess = () => resolve(r.result);
@@ -18,8 +19,9 @@ window.MoistureLink = (() => {
       tx.onabort = reject;
     });
   }
-  const desktop = location.hostname==='127.0.0.1' && !!document.head.querySelector('meta[name="lab-desktop"]');
+  const desktop = !serverOnly && location.hostname==='127.0.0.1' && !!document.head.querySelector('meta[name="lab-desktop"]');
   const defaultName = '水分 .xls';
+  if (mobile) handle = { name:'公司电脑 · 单条查询' };
   if (desktop){
     handle = { name:defaultName, async getFile(){
       const response = await fetch('./water', {mode:'same-origin',cache:'no-store',headers:{'X-Lab-Read':'1'},signal:AbortSignal.timeout(12000)});
@@ -28,7 +30,7 @@ window.MoistureLink = (() => {
       return new File([await response.arrayBuffer()], defaultName, {lastModified:modified});
     }};
   }
-  const ready = desktop ? Promise.resolve() : remember().then(file => {
+  const ready = desktop || mobile || serverOnly ? Promise.resolve() : remember().then(file => {
     if (file?.name===defaultName) handle = file;
   }).catch(() => {});
 
@@ -56,11 +58,13 @@ window.MoistureLink = (() => {
       throw new Review(`${kind}表缺失或表头改变，请核对文件`);
     const end = XLSX.utils.decode_range(sheet['!ref']).e;
     const short = kind==='原料' && /^\d{6}$/.test(batch);
-    const rows = productRows(sheet,end,name).filter(i => {
+    const matchingBatches = productRows(sheet,end,name).filter(i => {
       const full = text(sheet['C'+i]);
       const matches = full===batch || (short && /^YLD?\d{3}-\d{6}$/.test(full) && full.endsWith(batch));
-      return matches && (!spec || text(sheet['B'+i])===spec);
+      return matches;
     });
+    const rows=matchingBatches.filter(i=>!spec || text(sheet['B'+i])===spec);
+    if (!rows.length && matchingBatches.length) throw new Review('同品名、批号的水分记录与当前规格不一致，请核对原表');
     if (!rows.length) throw new Review('未找到匹配记录，请核对品名、批号和规格');
     if (rows.length !== 1){
       const choices = rows.map(i=>`${text(sheet['C'+i])} / ${text(sheet['B'+i]) || '未填规格'}（第${i}行）`);
@@ -97,6 +101,24 @@ window.MoistureLink = (() => {
     return true;
   }
 
+  if (serverOnly) return { match, Review };
+
+  async function queryMobile(kind,name,batch,spec){
+    const response = await fetch('/lookup',{
+      mode:'same-origin', method:'POST', cache:'no-store', redirect:'error',
+      headers:{'Content-Type':'application/json','X-Lab-Query':'1'},
+      body:JSON.stringify({kind,name,batch,spec}), signal:AbortSignal.timeout(15000)
+    });
+    if (response.status===429) throw new Review('查询过于频繁，请稍后再试');
+    if (!response.ok) throw new Review('公司电脑暂时无法读取共享表，请稍后重新核对');
+    const result = await response.json();
+    if (result.error) throw new Review(result.error);
+    const found = result.found;
+    if (!found || !/^\d{1,2}\.\d$/.test(found.value) || !(Number(found.value)>0) ||
+        !Number.isInteger(found.row) || !result.source) throw new Review('返回数据异常，请重新核对');
+    return result;
+  }
+
   function snapshot(data){
     if (!current?.auto) return data;
     const saved = {...data};
@@ -125,18 +147,20 @@ window.MoistureLink = (() => {
         await ready;
         if (token!==revision) return;
         if (!handle) throw new Review('网页模式：请先点击「关联水分表」授权，或双击桌面「化验室计算器（自动水分）」直接读取');
-        const result = await read(handle);
+        const result = mobile ? await queryMobile(ctx.kind.value,ctx.name,batch,spec) : await read(handle);
         if (token!==revision) return;
         ctx.authorize.hidden = true;
         source = result.source;
-        const found = match(result.book, ctx.kind.value, ctx.name, batch, spec);
+        const found = mobile ? result.found : match(result.book, ctx.kind.value, ctx.name, batch, spec);
         fill(ctx, found.value);
         ctx.status(`水分 ${found.value}% · 批号 ${found.batch} · 规格 ${found.spec || '未填'} · ${ctx.kind.value}第 ${found.row} 行 · ${source}`, 'matched');
         computeRecords(curTab);
       } catch (err){
         if (token!==revision) return;
         fill(ctx, '');
-        if (desktop && !(err instanceof Review)){
+        if (mobile && !(err instanceof Review)){
+          ctx.status('查询中断，请检查网络或刷新页面重新登录','error');
+        } else if (desktop && !(err instanceof Review)){
           ctx.status('无法读取共享表，请检查网络或重新双击桌面入口','error');
         } else if (err.name==='NotAllowedError'){
           ctx.authorize.hidden = false;
@@ -167,11 +191,12 @@ window.MoistureLink = (() => {
     // GC groups several distinct finished products under one picker name.
     const finishedName = tpl?.tech==='gc' && tpl.kind==='成品'
       ? tpl.recordLabel?.match(/^成品（([^·（）]+)(?:·[^（）]+)?）$/)?.[1] : '';
-    const name = finishedName || tpl?.product || get(id+'.productName');
+    const linked = window.LedgerLink?.sample(id);
+    const name = linked?.name || finishedName || tpl?.product || get(id+'.productName');
     if (!name) return;
     const panel = document.createElement('div');
     panel.className = 'water-link no-print';
-    panel.innerHTML = `<strong>${desktop ? '桌面直连' : '网页水分'} · ${esc(name)}</strong>
+    panel.innerHTML = `<strong>${mobile ? '手机查表' : desktop ? '桌面直连' : '网页水分'} · ${esc(name)}</strong>
       <select aria-label="样品类别"><option value="">选择类别</option><option>原料</option><option>成品</option></select>
       <label>批号<input data-batch autocomplete="off" placeholder="完整批号"></label>
       <label>规格<input data-spec autocomplete="off" placeholder="可选"></label>
@@ -189,9 +214,10 @@ window.MoistureLink = (() => {
     };
     kind.disabled = Boolean(tpl);
     const link = $('[data-link]',panel);
-    link.hidden = desktop;
+    link.hidden = desktop || mobile;
     for (const [key,input] of Object.entries({batch,spec,kind})){
-      input.value = key==='kind' && tpl ? tpl.kind : get(prefix+key);
+      input.value = linked ? linked[key] : key==='kind' && tpl ? tpl.kind : get(prefix+key);
+      if (linked && key!=='kind') input.readOnly=true;
       input.oninput = () => {
         set(prefix+key,input.value);
         fill(ctx,'');
@@ -260,4 +286,6 @@ window.MoistureLink = (() => {
   }
   window.addEventListener('focus',()=>{ if (current?.auto) recompute(curTab); });
   return { mount, refresh, snapshot };
-})();
+}
+if (typeof window==='undefined') module.exports=createMoistureLink;
+else window.MoistureLink=createMoistureLink(window.XLSX);
