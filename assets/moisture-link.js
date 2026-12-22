@@ -180,14 +180,14 @@ function createMoistureLink(XLSX, serverOnly=false){
     refresh();
     if (!['extract','assay'].includes(id)) return;
     const sheet = document.querySelector('.sheet.active');
+    const tpl = id==='assay' ? assayTemplate(get(AP+'template')) : qualityTemplateForCalc(id);
     const fields = $$('input[data-k]', sheet).filter(field => {
       const key = field.dataset.k;
       const m = key.match(/^(.+\.)Q(?:\.[12])?$/);
-      return m && (id==='extract' || dryBasisOf(m[1]));
+      return m && (id==='extract' || tpl?.recordMoisture || dryBasisOf(m[1]));
     });
     if (!fields.length) return;
     const prefix = id+'.water.';
-    const tpl = id==='assay' ? assayTemplate(get(AP+'template')) : qualityTemplateForCalc(id);
     // GC groups several distinct finished products under one picker name.
     const finishedName = tpl?.tech==='gc' && tpl.kind==='成品'
       ? tpl.recordLabel?.match(/^成品（([^·（）]+)(?:·[^（）]+)?）$/)?.[1] : '';
@@ -271,6 +271,8 @@ function createMoistureLink(XLSX, serverOnly=false){
       }
     };
     const canDefault = () => !get(prefix+'manual') && !fields.some(f=>f.value);
+    // Keep previously entered clove moisture when upgrading records without a link mode.
+    if (tpl?.recordMoisture && fields.some(f=>f.value) && !get(prefix+'manual')) set(prefix+'manual','1');
     mode(!get(prefix+'manual') && (Boolean(batch.value) || (handle && canDefault())));
     ready.then(async () => {
       if (current!==ctx || !handle) return;

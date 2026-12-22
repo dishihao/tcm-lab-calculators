@@ -178,12 +178,12 @@ const GC_TEMPLATES = [
   }, [{ id:'mint-menthol-finished', name:'薄荷脑', formulaText:'C₁₀H₂₀O', limit:'0.13' }]),
 
   ...gcRecord({
-    recordKey:'clove-raw', product:'丁香', recordLabel:'原料', mode:'external',
+    recordKey:'clove-raw', product:'丁香', recordMoisture:true, recordLabel:'原料', mode:'external',
     dry:false, plates:'1500',
     standardText:'本品含丁香酚（C10H12O2）不得少于11.0%。内控标准：不得少于11.5%'
   }, [{ id:'clove-eugenol', name:'丁香酚', formulaText:'C₁₀H₁₂O₂', limit:'11.0' }]),
   ...gcRecord({
-    recordKey:'clove-finished', product:'丁香', recordLabel:'成品', mode:'external',
+    recordKey:'clove-finished', product:'丁香', recordMoisture:true, recordLabel:'成品', mode:'external',
     dry:false, plates:'1500',
     standardText:'本品含丁香酚（C10H12O2）不得少于11.0%。'
   }, [{ id:'clove-eugenol-finished', name:'丁香酚', formulaText:'C₁₀H₁₂O₂', limit:'11.0' }]),
@@ -1594,6 +1594,9 @@ function renderAssaySheet(options = {}){
     ${preciseLayout?.quantification === 'curve-readback' ? '<div class="note">标准曲线方程、相关系数、RSD 及由方程读出的样品浓度按仪器结果填写；网页据 C样计算含量。</div>' : ''}
 
     <div class="subhead">供试品测量</div>
+    ${tpl?.recordMoisture && !(preciseLayout ? preciseLayout.bindings.some(b => b.field === 'assay.Q') : dry)
+      ? `<div class="subhead"><label>水分 Q（%）<input class="inline w120" type="text" inputmode="decimal" autocomplete="off" data-k="${pre}Q" value="${esc(get(pre + 'Q'))}"></label></div>` : ''}
+    ${tpl?.recordMoisture && !dry ? '<div class="note">水分仅作记录，丁香酚含量按原样计算。</div>' : ''}
     ${sampleBlock}
 
     <div class="analyte-bar">
